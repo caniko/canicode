@@ -250,8 +250,10 @@ async function install(name, version, entry) {
   const previous = read(agentFile);
   const previousAgent = previous?.entryPath;
   const adbGuardDir = path.join(state, 'adb-guard');
+  const guardIdentity = file => require('node:crypto').createHash('sha256')
+    .update(JSON.stringify([file.pid, file.httpPort, file.token, adbGuardDir, adbWrapper])).digest('hex');
   let daemon = read(daemonFile);
-  if (daemon && (previousAgent !== agentEntry || previous.guardPid !== daemon.pid || !await healthy(daemon.httpPort, '/health'))) {
+  if (daemon && (previousAgent !== agentEntry || previous.guardIdentity !== guardIdentity(daemon) || !await healthy(daemon.httpPort, '/health'))) {
     const stopped = run(process.execPath, [previousAgent || agentEntry, 'daemon', 'stop', '--state-dir', state]);
     if (stopped.status !== 0) throw Error('Could not stop the previous agent-device version.');
     fs.rmSync(daemonFile, { force: true });
@@ -269,7 +271,7 @@ async function install(name, version, entry) {
     daemon = read(daemonFile);
   }
   if (!daemon || !await healthy(daemon.httpPort, '/health')) throw Error('agent-device daemon did not become ready in ' + state);
-  write(agentFile, { entryPath: agentEntry, guardPid: daemon.pid });
+  write(agentFile, { entryPath: agentEntry, guardIdentity: guardIdentity(daemon) });
   agentResult = { daemonPort: daemon.httpPort, token: daemon.token, entryPath: agentEntry, adbGuardDir };
   }
   const vendor = path.resolve(path.dirname(hubEntry), '../../vendor/serve-sim/dist');

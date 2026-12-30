@@ -18,8 +18,10 @@ import * as NetService from "@t3tools/shared/Net";
 import { isCommandAvailable } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
+import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -255,6 +257,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
+  const digest = yield* Digest.Digest;
   const net = yield* NetService.NetService;
   const runner = yield* ProcessRunner.ProcessRunner;
   const httpClient = yield* HttpClient.HttpClient;
@@ -617,7 +620,6 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     );
 
   const daemonFilePath = () => path.join(agentDeviceStateDir(path, config.stateDir), "daemon.json");
-  let guardedDaemonToken: string | undefined;
 
   const readDaemonFile = Effect.fn("LocalDeviceHost.readDaemonFile")(function* () {
     const raw = yield* fs.readFileString(daemonFilePath());
@@ -637,6 +639,19 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
     const existing = yield* readDaemonFile().pipe(Effect.option);
     const guardDir = path.join(stateDir, "adb-guard");
+    const wrapper = path.join(guardDir, "adb");
+    const receipt = path.join(guardDir, "daemon.sha256");
+    // The detached daemon can outlive this server. Tie its guard to the
+    // registration and exact wrapper, without copying its bearer token.
+    const fingerprint = (file: typeof AgentDeviceDaemonFile.Type) =>
+      digest
+        .digest(
+          Digest.sha256,
+          new TextEncoder().encode(
+            `${file.pid}:${file.httpPort}:${file.token}:${wrapper}:${androidTransportGuard}`,
+          ),
+        )
+        .pipe(Effect.map(Hex.encode), Effect.orDie);
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
       AGENT_DEVICE_STATE_DIR: stateDir,
@@ -649,11 +664,12 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     };
     const toEndpoint = (
       file: typeof AgentDeviceDaemonFile.Type,
+      guarded: boolean,
     ): DeviceHost.AgentDeviceEndpoint => ({
       baseUrl: `http://127.0.0.1:${file.httpPort}`,
       token: file.token,
       entryPath: agentTool.entryPath,
-      adbGuardDir: file.token === guardedDaemonToken ? guardDir : null,
+      adbGuardDir: guarded ? guardDir : null,
     });
     const daemonAnswersHealth = (httpPort: number) =>
       HttpClient.withScope(httpClient)
@@ -670,13 +686,20 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       const alive = yield* daemonAnswersHealth(existing.value.httpPort);
       const samePin =
         existing.value.version === undefined || existing.value.version === AGENT_DEVICE_VERSION;
-      if (alive && samePin) return toEndpoint(existing.value);
+      if (alive && samePin) {
+        const proof = yield* fs.readFileString(receipt).pipe(Effect.option);
+        const guarded =
+          Option.isSome(proof) &&
+          proof.value === (yield* fingerprint(existing.value)) &&
+          (yield* fs.readFileString(wrapper).pipe(Effect.orElseSucceed(() => ""))) ===
+            androidTransportGuard;
+        return toEndpoint(existing.value, guarded);
+      }
       // A live daemon from another pin may speak another RPC protocol. Keep its registration so
       // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
       if (!alive) yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
     }
     if (hostPlatform !== "win32") {
-      const wrapper = path.join(guardDir, "adb");
       yield* fs.makeDirectory(guardDir, { recursive: true, mode: 0o700 }).pipe(
         Effect.andThen(fs.writeFileString(wrapper, androidTransportGuard)),
         Effect.andThen(fs.chmod(wrapper, 0o700)),
@@ -698,6 +721,25 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         timeoutBehavior: "timedOutResult",
       })
       .pipe(Effect.result);
+    const recordDaemon = Effect.fn("LocalDeviceHost.recordDaemon")(function* (
+      file: typeof AgentDeviceDaemonFile.Type,
+    ) {
+      const guarded =
+        hostPlatform !== "win32" &&
+        (Option.isNone(existing) || existing.value.token !== file.token);
+      if (guarded)
+        yield* fs.writeFileString(receipt, yield* fingerprint(file), { mode: 0o600 }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new DeviceHost.DeviceHostError({
+                hostId,
+                step: "recording Android transport guard",
+                cause,
+              }),
+          ),
+        );
+      return toEndpoint(file, guarded);
+    });
     // A failed run can stop the previous daemon and leave its file. Keep that registration
     // only while it still answers; a successful run has published the endpoint it reached.
     const started = yield* readDaemonFile().pipe(Effect.option);
@@ -705,12 +747,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       const runSucceeded =
         runResult._tag === "Success" && !runResult.success.timedOut && runResult.success.code === 0;
       if (runSucceeded || (yield* daemonAnswersHealth(started.value.httpPort))) {
-        if (
-          hostPlatform !== "win32" &&
-          (Option.isNone(existing) || existing.value.token !== started.value.token)
-        )
-          guardedDaemonToken = started.value.token;
-        return toEndpoint(started.value);
+        return yield* recordDaemon(started.value);
       }
     }
     if (runResult._tag === "Failure") {
@@ -749,7 +786,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     const deadline = (yield* Clock.currentTimeMillis) + DAEMON_READY_TIMEOUT_MS;
     while (true) {
       const file = yield* readDaemonFile().pipe(Effect.option);
-      if (file._tag === "Some") return toEndpoint(file.value);
+      if (file._tag === "Some") return yield* recordDaemon(file.value);
       if ((yield* Clock.currentTimeMillis) > deadline) {
         return yield* new DeviceHost.DeviceHostTimeoutError({
           hostId,
