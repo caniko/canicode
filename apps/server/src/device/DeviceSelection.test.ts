@@ -790,6 +790,7 @@ Based on: Android 15.0 Tag/ABI: default/x86_64'`;
       yield* fs.symlink(`${dir}/${source}`, `${bin}/${source}`);
     } else if (source === "ANDROID_HOME") {
       env.ANDROID_HOME = sdk;
+      yield* executable(`${sdk}/cmdline-tools/.backup/bin`, "avdmanager", "exit 1");
     } else {
       env.ANDROID_SDK_ROOT = sdk;
     }
@@ -849,14 +850,23 @@ Based on: Android 15.0 Tag/ABI: default/x86_64'`;
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before leasing", (port) =>
+it.live.each([
+  { port: 5560, workers: "distinct" },
+  { port: 5554, workers: "distinct" },
+  { port: 5558, workers: "distinct" },
+  { port: 5560, workers: "unknown" },
+  { port: 5560, workers: "late" },
+  { port: 5560, workers: "occupied" },
+  { port: 5560, workers: "absent" },
+])("checks Nomad port $port with $workers workers", ({ port, workers }) =>
   run(
     Effect.gen(function* () {
       const nomad = machine("ssh-alias");
       const { state, ready } = nomad;
       state.owner = "nomad";
       state.avd = managedAvd;
-      state.peer = "emulator-5554 device transport_id:8\nemulator-5558 device transport_id:9\n";
+      if (workers !== "absent")
+        state.peer = "emulator-5554 device transport_id:8\nemulator-5558 device transport_id:9\n";
       const f = fixture(nomad);
       const original = ready.run;
       const key = `avd:nomad:${managedAvd}`;
@@ -891,10 +901,23 @@ it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before lea
         run: ready.run,
         http: HttpClient.make((req) => {
           if (req.url === `${ready.hub.origin}/api/devices`) {
+            const fallback = workers === "unknown" || workers === "absent";
+            const hideWorkers = fallback || workers === "late";
             const list = {
               simulators: [],
-              emulators: [],
-              errors: [{ message: "[android-utils] Failed to run `avdmanager list avd`:" }],
+              emulators: hideWorkers
+                ? []
+                : [5554, 5558].map((slot) => ({
+                    id: `emulator-${slot}`,
+                    name: workers === "occupied" && slot === 5558 ? managedAvd : `worker-${slot}`,
+                    version: "Android",
+                    platform: "android",
+                    booted: true,
+                    physical: false,
+                  })),
+              errors: fallback
+                ? [{ message: "[android-utils] Failed to run `avdmanager list avd`:" }]
+                : [],
             };
             return Effect.succeed(HttpClientResponse.fromWeb(req, Response.json(list)));
           }
@@ -905,7 +928,21 @@ it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before lea
       Object.assign(ready.devices, { list: ops.list, boot: ops.boot });
       const service = yield* f.make();
       const open = service.openSelected(request(nomad.host.id));
-      if (port === 5560) {
+      if (workers === "unknown" || workers === "occupied") {
+        expect(yield* open.pipe(Effect.flip)).toMatchObject({
+          mobile: { code: workers === "unknown" ? "inventory_incomplete" : "unavailable" },
+        });
+        expect(f.inventories[0]?.devices).toEqual([]);
+        const explicit = yield* service
+          .open({ threadId, hostId: nomad.host.id, platform: "android", deviceId: managedAvd })
+          .pipe(Effect.result);
+        expect(explicit._tag).toBe("Failure");
+        expect(f.calls.some(([cmd]) => cmd === "mobile-lease")).toBe(false);
+        expect(state.boots).toBe(0);
+        return;
+      }
+      const admitted = port === 5560 && workers !== "late";
+      if (admitted) {
         const result = yield* open;
         expect(result.device.id).toBe("emulator-5560");
         expect(f.boundTargets.get(result.agentDevice.session)).toContain("emulator-5560");
@@ -924,7 +961,7 @@ it.live.each([5560, 5554, 5558])("checks Nomad's managed boot port %i before lea
           {
             avd: managedAvd,
             state: "stopped",
-            blockers: port === 5560 ? [] : ["worker_port_reserved"],
+            blockers: admitted ? [] : ["worker_port_reserved"],
           },
         ],
       });

@@ -234,6 +234,7 @@ function fromSdk() {
     if (executable(latest)) return latest;
     if (fs.existsSync(tools)) {
       for (const version of fs.readdirSync(tools).sort()) {
+        if (!/^\d+(?:\.\d+)*$/.test(version)) continue;
         const file = path.join(tools, version, "bin", "avdmanager");
         if (executable(file)) return file;
       }
@@ -456,11 +457,21 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
     return { routes, complete: false };
   const workers = options.workerAvds?.get(host);
   if (listed?.androidDiscoveryIncomplete) complete = false;
+  let workerMayOwnAvd = false;
   const seen = new Set<number>();
   for (const line of adb.stdout.split(/\r?\n/)) {
     const [serial, state, ...fields] = line.trim().split(/\s+/);
-    if (!serial || line.startsWith("List of devices attached") || workerSerial(host, serial))
+    if (!serial || line.startsWith("List of devices attached")) continue;
+    if (workerSerial(host, serial)) {
+      // The hub may have missed a worker that appeared after its snapshot.
+      // Never infer that the managed AVD is stopped from its absence alone.
+      if (listed) {
+        const worker = listed.devices.find((d) => d.id === serial && d.booted && !d.physical);
+        if (!worker?.name || worker.name === serial || worker.name === NOMAD_AVD)
+          workerMayOwnAvd = true;
+      }
       continue;
+    }
     const transportId = Number(fields.find((f) => f.startsWith("transport_id:"))?.slice(13));
     if (probe && serial !== probe) {
       // Reconcile global reservations without running shell commands on another
@@ -503,6 +514,7 @@ export const discoverMobile = Effect.fn("DeviceHubOperations.discoverMobile")(fu
       : undefined;
     const pinned =
       managed &&
+      !workerMayOwnAvd &&
       !routes.some(({ row }) => row.id === `emulator-${NOMAD_PORT}`) &&
       (yield* nomadUnitPinned(ready.run));
     const blocks = profiles.stdout.split(/^\s*-{3,}\s*$/m);
@@ -605,18 +617,21 @@ export const makeDeviceHubOperations = (options: {
   const listAdbDevices = Effect.gen(function* () {
     const listed = yield* run("adb", ["devices", "-l"]);
     if (listed.code !== 0) return undefined;
-    let serials = listed.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim().split(/\s+/))
-      .flatMap(([serial, state]) => (serial && state === "device" ? [serial] : []));
+    const entries = listed.stdout.split(/\r?\n/).map((line) => line.trim().split(/\s+/));
     // This fallback precedes mobile inventory filtering. Resolve SSH aliases
     // before sending even a read-only command to a possible worker.
-    if (serials.some((serial) => workerSerial("nomad", serial))) {
+    let hiddenWorkers = false;
+    if (entries.some(([serial]) => serial && workerSerial("nomad", serial))) {
       const owner = yield* mobileHostId(hostId, run).pipe(Effect.option);
       if (Option.isNone(owner)) return undefined;
-      serials = serials.filter((serial) => !workerSerial(owner.value, serial));
+      hiddenWorkers = owner.value.toLowerCase() === "nomad";
     }
-    return yield* Effect.forEach(serials, (serial) =>
+    const serials = entries.flatMap(([serial, state]) =>
+      serial && state === "device" && !(hiddenWorkers && workerSerial("nomad", serial))
+        ? [serial]
+        : [],
+    );
+    const devices = yield* Effect.forEach(serials, (serial) =>
       Effect.gen(function* () {
         const getprop = yield* run("adb", ["-s", serial, "shell", "getprop"]);
         const props = parseProperties(getprop.stdout);
@@ -646,6 +661,7 @@ export const makeDeviceHubOperations = (options: {
         } satisfies HostDevice;
       }),
     );
+    return { devices, hiddenWorkers };
   });
 
   const list: DeviceOperations["list"] = Effect.gen(function* () {
@@ -698,11 +714,17 @@ export const makeDeviceHubOperations = (options: {
           androidDiscoveryIncomplete = true;
           details.push("Could not list Android devices (adb devices -l).");
         } else {
-          devices.push(...adbDevices);
+          devices.push(...adbDevices.devices);
+          // -list-avds includes running AVDs. Without worker names it cannot
+          // distinguish a stopped profile from one already on a reserved port.
+          if (avdsAvailable && adbDevices.hiddenWorkers) {
+            androidDiscoveryIncomplete = true;
+            details.push("Cannot identify stopped AVDs while worker names are unavailable.");
+          }
         }
       }
     }
-    if (avdsAvailable) {
+    if (avdsAvailable && !androidDiscoveryIncomplete) {
       const avds = yield* run("emulator", ["-list-avds"]);
       // Discovered devices stay listed; the AVDs that could not be listed are a warning.
       if (avds.code !== 0) {
