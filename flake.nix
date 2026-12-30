@@ -33,26 +33,30 @@
   }: let
     inherit (harbor.inputs) nixpkgs nixpkgs-darwin treefmt-nix git-hooks;
     inherit (nixpkgs) lib;
-    core = harbor.lib.core // {
-      mkGuardrailCheck = import "${harbor-meta}/lib/guardrail-check.nix" {inherit lib;};
-    };
+    core =
+      harbor.lib.core
+      // {
+        mkGuardrailCheck = import "${harbor-meta}/lib/guardrail-check.nix" {inherit lib;};
+      };
     node = import "${harbor-js}/lib/node.nix" {
       inherit lib;
       metaDevShell = core.devShell;
     };
     android = import "${harbor-android}/lib" {harbor-meta = core;};
-    rust = harbor.lib.rust // {
-      inherit
-        (import "${harbor-rs}/lib" {
-          inherit (harbor.inputs) crane osxcross;
-          harbor-meta = core;
-        })
-        mkTauriNativeLibraries
-        mkTauriPackage
-        mkReleaseArchive
-        mkReleaseBundle
-        ;
-    };
+    rust =
+      harbor.lib.rust
+      // {
+        inherit
+          (import "${harbor-rs}/lib" {
+            inherit (harbor.inputs) crane osxcross;
+            harbor-meta = core;
+          })
+          mkTauriNativeLibraries
+          mkTauriPackage
+          mkReleaseArchive
+          mkReleaseBundle
+          ;
+      };
     systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin"];
     perSystem = lib.genAttrs systems (system: let
       selectedNixpkgs =
