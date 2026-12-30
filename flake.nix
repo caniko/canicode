@@ -1,6 +1,6 @@
 {
   description = "Canicode: WireGuard-first coding agent workspace";
-  inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/canicode-helpers&rev=198818eea03ed3d8817c0534fbc706bdc834ecbd&submodules=1";
+  inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/harbor-monorepo-components&rev=55cb6193437399261944f10afdc0f6f28284b003&submodules=1";
   # Pin the Linux desktop runtime independently of Harbor's build toolchain.
   inputs.preview-nixpkgs.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
 

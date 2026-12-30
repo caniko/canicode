@@ -213,18 +213,18 @@
         "uv2nix": "uv2nix"
       },
       "locked": {
-        "lastModified": 1796584662,
-        "narHash": "sha256-+2dLJWwd/odLldh1S2RrglYC5cupNDXwor9up/gfmfs=",
-        "ref": "feat/canicode-helpers",
-        "rev": "198818eea03ed3d8817c0534fbc706bdc834ecbd",
-        "revCount": 1073,
+        "lastModified": 1798597355,
+        "narHash": "sha256-plFhMrtUyM3mzJzUBVcG0FvjTtqQOnPcZYFP4BuVcB8=",
+        "ref": "feat/harbor-monorepo-components",
+        "rev": "55cb6193437399261944f10afdc0f6f28284b003",
+        "revCount": 1114,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/caniko/harbor.git"
       },
       "original": {
-        "ref": "feat/canicode-helpers",
-        "rev": "198818eea03ed3d8817c0534fbc706bdc834ecbd",
+        "ref": "feat/harbor-monorepo-components",
+        "rev": "55cb6193437399261944f10afdc0f6f28284b003",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/caniko/harbor.git"
@@ -524,17 +524,17 @@
     "simit": {
       "flake": false,
       "locked": {
-        "lastModified": 1794657846,
-        "narHash": "sha256-LotfcOqceiS20nzeQTLqfcR+WFNhxsJHQG8A6a5xwOI=",
+        "lastModified": 1797612289,
+        "narHash": "sha256-vErMjHCNL1gkPLlc9CvMzBkr6uD9pr+UG9h1/zL121I=",
         "ref": "trunk",
-        "rev": "2240b1d90c2151e5a66a04a743fbb14a313d4498",
-        "revCount": 1141,
+        "rev": "81429e06e90afd6a869e3f37ea0a3e6a46af3931",
+        "revCount": 1232,
         "type": "git",
         "url": "https://github.com/caniko/simit.git"
       },
       "original": {
         "ref": "trunk",
-        "rev": "2240b1d90c2151e5a66a04a743fbb14a313d4498",
+        "rev": "81429e06e90afd6a869e3f37ea0a3e6a46af3931",
         "type": "git",
         "url": "https://github.com/caniko/simit.git"
       }
