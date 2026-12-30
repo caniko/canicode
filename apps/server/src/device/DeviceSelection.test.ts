@@ -213,12 +213,20 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
     nodePath: "node",
     helpers: { serveSimAxSettings: null, serveSimCli: null },
     agentDevice:
-      platform === "ios" ? null : { entryPath: "test", baseUrl: "http://localhost", token: "test" },
+      platform === "ios"
+        ? null
+        : {
+            entryPath: "test",
+            baseUrl: "http://localhost",
+            token: "test",
+            adbGuardDir: "/daemon/guard",
+          },
     upstream: () => Effect.succeed(null),
     run: (command: string, args: readonly string[]) =>
       Effect.sync(() => {
         const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
         if (command === "hostname") return ok(state.owner);
+        if (command === "sh") return ok("");
         if (command === "avdmanager")
           return ok("Name: Pixel\nDevice: Pixel\nTag/ABI: default/x86_64\n");
         if (args[0] === "devices")
@@ -534,6 +542,36 @@ it.live.each(["explicit", "selected"])(
         expect((yield* service.state).sessions).toHaveLength(1);
       }),
     ),
+);
+
+it.live("keeps failed release evidence when a different host opens the same serial", () =>
+  run(
+    Effect.gen(function* () {
+      const nomad = machine("nomad");
+      nomad.state.serial = "emulator-5562";
+      const f = fixture(machine(), nomad);
+      const service = yield* makeWithHosts(
+        f.hosts,
+        undefined,
+        () => Effect.succeed("/config"),
+        undefined,
+        { ...f.launchers, release: () => Effect.succeed(false) },
+        { fragpipeBin: binary, start: f.start },
+      );
+      const first = yield* service.openSelected(request());
+      const target = { threadId, hostId: "atlas", deviceId: first.device.id };
+      expect(yield* service.close(target).pipe(Effect.flip)).toMatchObject({
+        cause: { mobile: disconnected },
+      });
+      expect(f.held.size).toBe(0);
+      const second = yield* service.openSelected(request("nomad"));
+      expect(second.device.id).toBe(first.device.id);
+      yield* service.checkDisconnect(threadId);
+      expect(
+        yield* service.checkDisconnect(threadId, target.hostId, target.deviceId).pipe(Effect.flip),
+      ).toMatchObject({ mobile: disconnected });
+    }),
+  ),
 );
 
 it.live("keeps the active screenshot target when an older session disconnects", () =>

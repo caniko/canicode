@@ -58,6 +58,7 @@ import {
   pruneAgentDeviceLaunchers,
   type SessionCommandBackend,
 } from "./AgentDeviceShim.ts";
+import { transportPin } from "./AndroidTransportGuard.ts";
 import { X86SimAgentAdapter } from "./X86SimAgentAdapter.ts";
 import * as ServerConfig from "../config.ts";
 import {
@@ -438,6 +439,9 @@ interface MobileBinding {
   readonly claim: symbol;
   readonly drained: PromiseWithResolvers<boolean>;
   readonly pending: Set<Promise<void>>;
+  unconfirmedExit?: boolean;
+  daemonReleased?: boolean;
+  unpin?: Effect.Effect<boolean>;
   readonly validate: Effect.Effect<MobileRoute, DeviceToolUnavailableError>;
   readonly adapter: X86SimAgentAdapter | undefined;
   readonly invalidate: () => void;
@@ -489,6 +493,9 @@ function sessionBackend(binding: MobileBinding): SessionCommandBackend {
   return {
     ...common,
     pending,
+    unconfirmedExit() {
+      binding.unconfirmedExit = true;
+    },
     ...androidSessionBackend({
       serial: session.deviceId,
       sessionId: binding.name,
@@ -699,7 +706,7 @@ export interface AgentDeviceLaunchers {
   /** Removes every launcher whose session is not in `live`. */
   readonly prune: (live: ReadonlySet<string>) => Effect.Effect<void>;
   /** Ends the agent-device session behind a launcher, which releases its claim on the device. */
-  readonly release?: (launcher: string) => Effect.Effect<void>;
+  readonly release?: (launcher: string) => Effect.Effect<void | boolean>;
 }
 
 export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* (
@@ -738,6 +745,17 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const targetsBeforeLoss = new Map<ThreadId, readonly DeviceSession[]>();
   const legacyResources = new WeakMap<DeviceSession, string>();
   const ended = new WeakSet<DeviceSession>();
+  const recordOpen = (session: DeviceSession) => {
+    const previous = targetsBeforeLoss.get(session.threadId);
+    if (!previous) return;
+    // Reopening a target supersedes only that target's failure evidence.
+    const retained = previous.filter(
+      (s) => s.hostId !== session.hostId || s.deviceId !== session.deviceId,
+    );
+    if (retained.some((s) => ended.has(s)))
+      targetsBeforeLoss.set(session.threadId, [...retained, session]);
+    else targetsBeforeLoss.delete(session.threadId);
+  };
   const pendingOpens = new Map<
     symbol,
     {
@@ -805,6 +823,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             : agentDeviceSession(session.threadId, session.hostId, session.deviceId),
         ).pipe(Effect.provideService(Digest.Digest, digest)),
       );
+      // Another retirement may be waiting for its last stock child to exit.
+      for (const binding of bound.values())
+        if (binding.daemonReleased === undefined) live.add(binding.name);
       const retired = [...boundLaunchers].filter(([session]) => !live.has(session));
       for (const [session] of retired) boundLaunchers.delete(session);
       const ending = retired.filter(([session]) => !hostSessionLaunchers.delete(session));
@@ -824,11 +845,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         sessions,
         (session) =>
           Effect.gen(function* () {
-            const name =
-              bound.get(session)?.name ??
-              (yield* agentDeviceSession(session.threadId, session.hostId, session.deviceId).pipe(
-                Effect.provideService(Digest.Digest, digest),
-              ));
+            if (bound.has(session)) return;
+            const name = yield* agentDeviceSession(
+              session.threadId,
+              session.hostId,
+              session.deviceId,
+            ).pipe(Effect.provideService(Digest.Digest, digest));
             const launcher = boundLaunchers.get(name);
             if (!launcher || hostSessionLaunchers.has(name) || !launchers?.release) return;
             yield* launchers.release(launcher);
@@ -837,6 +859,26 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         { discard: true },
       ),
     );
+
+  const drainMobile = Effect.fn("DeviceService.drainMobile")(function* (binding: MobileBinding) {
+    const { adapter, ready, session, name } = binding;
+    if (adapter) yield* Effect.promise(() => adapter.disconnect());
+    yield* Effect.promise(() => Promise.all(binding.pending));
+    yield* launcherLock.withPermit(
+      Effect.gen(function* () {
+        if (binding.daemonReleased !== undefined) return;
+        const launcher = boundLaunchers.get(name);
+        const shared = hostSessionLaunchers.delete(name);
+        let released = shared || !launcher;
+        if (!released && ready.releaseAgentSession)
+          released = yield* Effect.isSuccess(ready.releaseAgentSession(name, session.deviceId));
+        if (!released && launcher && launchers?.release)
+          released = (yield* launchers.release(launcher)) !== false;
+        binding.daemonReleased = released;
+        boundLaunchers.delete(name);
+      }),
+    );
+  });
 
   // Uninterruptible so a committed retirement always prunes, even if its caller is cancelled.
   const publish = (
@@ -875,26 +917,26 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         Effect.gen(function* () {
           if (!retired.length) return;
           yield* Effect.gen(function* () {
-            for (const binding of mobileRetired) {
-              const adapter = binding.adapter;
-              if (adapter) yield* Effect.promise(() => adapter.disconnect());
-              yield* Effect.promise(() => Promise.all(binding.pending));
-              if (binding.ready.releaseAgentSession)
-                yield* binding.ready
-                  .releaseAgentSession(binding.name, binding.session.deviceId)
-                  .pipe(Effect.ignore);
-            }
+            for (const binding of mobileRetired) yield* drainMobile(binding);
             yield* pruneLaunchers;
           }).pipe(
             Effect.ensuring(
               Effect.forEach(
                 mobileRetired,
                 (binding) =>
-                  Effect.promise(async () => {
-                    const released = await binding.lease.release().then(
-                      () => true,
-                      () => false,
+                  Effect.gen(function* () {
+                    const unpinned = binding.unpin ? yield* binding.unpin : true;
+                    const leaseReleased = yield* Effect.promise(() =>
+                      binding.lease.release().then(
+                        () => true,
+                        () => false,
+                      ),
                     );
+                    const released =
+                      leaseReleased &&
+                      unpinned &&
+                      binding.daemonReleased === true &&
+                      !binding.unconfirmedExit;
                     if (!released) {
                       const { threadId } = binding.session;
                       const previous = targetsBeforeLoss.get(threadId) ?? [];
@@ -1493,7 +1535,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         }));
       }),
     );
-    targetsBeforeLoss.delete(input.threadId);
+    recordOpen(session);
     return session;
   });
 
@@ -1629,7 +1671,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               !settings.enabled ||
               !settings.agentAccessEnabled ||
               hosts.get(hostId) !== host ||
-              current?.devices !== ready.devices
+              !current ||
+              // LocalDeviceHost rebuilds operations for each current read.
+              (hostId === LOCAL_DEVICE_HOST_ID
+                ? current.run !== ready.run ||
+                  current.hub.origin !== ready.hub.origin ||
+                  current.hub.token !== ready.hub.token
+                : current.devices !== ready.devices)
             )
               return yield* mobileFailure("device_disconnected");
           });
@@ -1805,7 +1853,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               if (signal.aborted) return yield* mobileFailure("device_disconnected");
               published = binding;
               bound.set(session, binding);
-              targetsBeforeLoss.delete(threadId);
+              recordOpen(session);
               yield* publish((s) => ({
                 ...s,
                 sessions: [...s.sessions, session],
@@ -1822,6 +1870,28 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           return yield* whileConnected(
             binding,
             Effect.gen(function* () {
+              const dir = ready.agentDevice?.adbGuardDir;
+              if (!adapter) {
+                if (!dir) return yield* mobileFailure("unavailable");
+                if (typeof resolved.transportId !== "number")
+                  return yield* mobileFailure("identity_conflict");
+                const args = [
+                  "-c",
+                  transportPin,
+                  "pin",
+                  dir,
+                  device.id,
+                  String(resolved.transportId),
+                  name,
+                ];
+                yield* Effect.gen(function* () {
+                  const result = yield* ready.run("sh", [...args, "bind"]);
+                  if (result.code !== 0) return yield* mobileFailure("unavailable");
+                  binding.unpin = ready
+                    .run("sh", [...args, "release"])
+                    .pipe(Effect.map((ret) => ret.code === 0));
+                }).pipe(Effect.uninterruptible);
+              }
               const agent = yield* service.agentTarget(session);
               const targetArgs = [
                 ...(agent.agentDeviceId === null
@@ -1953,9 +2023,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                 yield* binding.validate.pipe(Effect.mapError(interrupted));
                 if (binding.signal.aborted) return yield* interrupted();
                 binding.stop.abort(mobileFailure("device_disconnected").mobile);
-                const adapter = binding.adapter;
-                const drain = adapter ? Effect.promise(() => adapter.disconnect()) : Effect.void;
-                yield* drain.pipe(
+                yield* drainMobile(binding).pipe(
                   Effect.andThen(shutdownDevice(binding.ready, session.deviceId, session.platform)),
                   Effect.raceFirst(
                     onAbort(binding.authority).pipe(
@@ -2508,8 +2576,7 @@ export const make = Effect.gen(function* () {
         Effect.provideService(Path.Path, path),
       );
     },
-    // Best effort: an unreachable host fails fast in the launcher's connection check, and the
-    // launcher goes either way. Only a failed or timed-out close can leave the device claimed.
+    // Selected sessions require positive daemon cleanup evidence before close succeeds.
     release: (launcher) =>
       resolveNodeExecutable("Device automation").pipe(
         Effect.flatMap((node) =>
@@ -2532,13 +2599,13 @@ export const make = Effect.gen(function* () {
             ? Effect.logWarning("Could not end the agent-device session", {
                 launcher,
                 outcome,
-              })
-            : Effect.void;
+              }).pipe(Effect.as(false))
+            : Effect.succeed(true);
         }),
         Effect.tapError((cause) =>
           Effect.logWarning("Could not end the agent-device session", { launcher, cause }),
         ),
-        Effect.ignore,
+        Effect.orElseSucceed(() => false),
       ),
   };
   const probeContext =

@@ -38,6 +38,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
+import { androidTransportGuard } from "./AndroidTransportGuard.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { deviceHubNodeArgs } from "./deviceHubNodeArgs.ts";
@@ -616,6 +617,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     );
 
   const daemonFilePath = () => path.join(agentDeviceStateDir(path, config.stateDir), "daemon.json");
+  let guardedDaemonToken: string | undefined;
 
   const readDaemonFile = Effect.fn("LocalDeviceHost.readDaemonFile")(function* () {
     const raw = yield* fs.readFileString(daemonFilePath());
@@ -634,6 +636,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     const stateDir = agentDeviceStateDir(path, config.stateDir);
     yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
     const existing = yield* readDaemonFile().pipe(Effect.option);
+    const guardDir = path.join(stateDir, "adb-guard");
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
       AGENT_DEVICE_STATE_DIR: stateDir,
@@ -650,6 +653,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       baseUrl: `http://127.0.0.1:${file.httpPort}`,
       token: file.token,
       entryPath: agentTool.entryPath,
+      adbGuardDir: file.token === guardedDaemonToken ? guardDir : null,
     });
     const daemonAnswersHealth = (httpPort: number) =>
       HttpClient.withScope(httpClient)
@@ -671,6 +675,19 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
       if (!alive) yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
     }
+    if (hostPlatform !== "win32") {
+      const wrapper = path.join(guardDir, "adb");
+      yield* fs.makeDirectory(guardDir, { recursive: true, mode: 0o700 }).pipe(
+        Effect.andThen(fs.writeFileString(wrapper, androidTransportGuard)),
+        Effect.andThen(fs.chmod(wrapper, 0o700)),
+        Effect.mapError(
+          (cause) =>
+            new DeviceHost.DeviceHostError({ hostId, step: "pinning Android transports", cause }),
+        ),
+      );
+      daemonEnvironment.CANICODE_ADB_PATH = daemonEnvironment.PATH ?? "";
+      daemonEnvironment.PATH = `${guardDir}:${daemonEnvironment.CANICODE_ADB_PATH}`;
+    }
     // No `daemon start` exists; `devices` is the cheapest command that starts and awaits it.
     const runResult = yield* runner
       .run({
@@ -688,6 +705,11 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       const runSucceeded =
         runResult._tag === "Success" && !runResult.success.timedOut && runResult.success.code === 0;
       if (runSucceeded || (yield* daemonAnswersHealth(started.value.httpPort))) {
+        if (
+          hostPlatform !== "win32" &&
+          (Option.isNone(existing) || existing.value.token !== started.value.token)
+        )
+          guardedDaemonToken = started.value.token;
         return toEndpoint(started.value);
       }
     }

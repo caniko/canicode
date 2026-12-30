@@ -12,6 +12,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
+  DeviceOperationError,
   type DeviceToolOpenResult,
   EnvironmentId,
   ProviderInstanceId,
@@ -29,7 +30,9 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import type { DeviceHost, DeviceHostAgentReady } from "./DeviceHost.ts";
 import { DeviceService, makeFragpipe, makeWithHosts } from "./DeviceService.ts";
 import { AndroidDebugFileOp, type AndroidDebugMarker } from "./AndroidDebugFileOp.ts";
+import { androidTransportGuard, transportPin } from "./AndroidTransportGuard.ts";
 import {
+  androidSessionBackend,
   bindAgentDeviceLauncher,
   pruneAgentDeviceLaunchers,
   type SessionCommandBackend,
@@ -80,6 +83,7 @@ beforeEach(async () => {
       writeFileSync(new URL("./capture.json", import.meta.url), JSON.stringify(args.slice(2)));
       copyFileSync(new URL("./screen.png", import.meta.url), args[1]);
     }
+    if (args[0] === "wait") writeFileSync(new URL("./waiting", import.meta.url), String(process.pid));
     console.log(JSON.stringify(args));
     if (args[0] === "wait") process.stdin.resume();
   `,
@@ -140,6 +144,66 @@ function bind(session: string, commands?: SessionCommandBackend) {
 }
 
 describe("bound launcher", () => {
+  it.live("retains Expo launch hints without allowing a target override or unbound relaunch", () =>
+    Effect.gen(function* () {
+      const session = "expo";
+      const cli = yield* bind(session, {
+        platform: "android",
+        signal: controller.signal,
+        ...androidSessionBackend({
+          sessionId: session,
+          serial: session,
+          hostId: "local",
+          signal: controller.signal,
+          leaseHeld: () => true,
+          async runAdb(args) {
+            switch (args.slice(2).join(" ")) {
+              case `shell pidof ${appId}`:
+                return {
+                  stdout: (await NodeFSP.readdir(stateDir)).includes("open.json") ? "521" : "",
+                  stderr: "",
+                };
+              case "shell date +%s.%N":
+                return { stdout: "1798650100.123456789", stderr: "" };
+              case "shell cat /proc/521/stat":
+                return { stdout: `521 (main) S ${"0 ".repeat(18)}89342 42`, stderr: "" };
+              default:
+                throw new Error("Unexpected Android command");
+            }
+          },
+        }),
+      });
+      yield* Effect.promise(async () => {
+        const args = [
+          "open",
+          appId,
+          "--relaunch",
+          "--metro-port",
+          "8082",
+          "--metro-host=localhost",
+        ];
+        for (const suffix of [["--serial=other"], ["--"]]) {
+          await expect(exec(cli, [...args, ...suffix])).rejects.toMatchObject({
+            stderr: expect.stringContaining("invalid_request"),
+          });
+        }
+        expect(JSON.parse((await exec(cli, args)).stdout)).toMatchObject({ appId, pid: 521 });
+        expect(
+          JSON.parse(await NodeFSP.readFile(NodePath.join(stateDir, "open.json"), "utf8")),
+        ).toEqual([
+          ...args,
+          "--json",
+          "--config",
+          NodePath.join(stateDir, "config"),
+          "--session",
+          session,
+          "--serial",
+          session,
+        ]);
+      });
+    }),
+  );
+
   it.live("rejects session and transport overrides before stock, help or mobile dispatch", () =>
     Effect.gen(function* () {
       const cli = yield* bind("first", backend);
@@ -479,7 +543,47 @@ function fragpipe(exitCode: HolderExit): NonNullable<Parameters<typeof makeFragp
     );
 }
 
-function androidHost() {
+it("pins daemon install and launch to the original transport even after serial reuse", async () => {
+  const dir = NodePath.join(stateDir, "guard");
+  await NodeFSP.mkdir(dir);
+  const adb = NodePath.join(dir, "adb");
+  await NodeFSP.writeFile(adb, androidTransportGuard, { mode: 0o700 });
+  const bin = NodePath.join(stateDir, "bin");
+  await NodeFSP.mkdir(bin);
+  await NodeFSP.writeFile(
+    NodePath.join(bin, "adb"),
+    `#!/bin/sh
+echo "$@"
+if [ "$1" = -P ]; then shift 2; fi
+if [ "$1" = -t ] && [ "$2" != "$CURRENT_TRANSPORT" ]; then exit 1; fi
+`,
+    { mode: 0o700 },
+  );
+  const pin = (operation: string, session: string) =>
+    exec("sh", ["-c", transportPin, "pin", dir, serial, "7", session, operation]);
+  const run = (current: number, ...args: string[]) =>
+    exec(adb, args, { env: { CANICODE_ADB_PATH: bin, CURRENT_TRANSPORT: String(current) } });
+  await pin("bind", "first");
+  expect((await run(7, "-s", serial, "install", "my app.apk")).stdout).toBe(
+    "-t 7 install my app.apk\n",
+  );
+  await expect(pin("release", "stale")).rejects.toMatchObject({ code: 1 });
+  for (const command of [
+    ["install", "app.apk"],
+    ["shell", "am", "start"],
+  ]) {
+    await expect(run(8, "-P", "5037", "-s", serial, ...command)).rejects.toMatchObject({
+      code: 1,
+      stdout: `-P 5037 -t 7 ${command.join(" ")}\n`,
+    });
+  }
+  expect((await run(8, "-s", "other", "shell", "id")).stdout).toBe("-s other shell id\n");
+  await pin("release", "first");
+  expect((await run(8, "-s", serial, "shell", "id")).stdout).toBe(`-s ${serial} shell id\n`);
+});
+
+type SmokeExit = HolderExit | "daemon-error" | "fallback" | "stock";
+function androidHost(exit: SmokeExit) {
   const device = {
     id: serial,
     platform: "android" as const,
@@ -493,7 +597,29 @@ function androidHost() {
     hub: { origin: "http://localhost" },
     helpers: { serveSimAxSettings: null, serveSimCli: null },
     upstream: () => Effect.succeed(null),
-    agentDevice: { entryPath: "test", baseUrl: "http://localhost", token: "test" },
+    agentDevice: {
+      entryPath: "test",
+      baseUrl: "http://localhost",
+      token: "test",
+      adbGuardDir: stateDir,
+    },
+    releaseAgentSession: () => {
+      if (exit === "daemon-error" || exit === "fallback")
+        return Effect.fail(
+          new DeviceOperationError({
+            operation: "close",
+            reason: "request_failed",
+            cause: new Error("daemon unreachable"),
+          }),
+        );
+      if (exit === "stock")
+        return Effect.promise(async () => {
+          const pid = Number(await NodeFSP.readFile(NodePath.join(stateDir, "waiting"), "utf8"));
+          expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+          expect(await NodeFSP.readFile(NodePath.join(stateDir, "held"), "utf8")).toBe(resourceId);
+        });
+      return Effect.void;
+    },
     devices: {
       list: Effect.succeed({ devices: [device], detail: undefined }),
       boot: () => Effect.die("Already booted"),
@@ -503,6 +629,10 @@ function androidHost() {
     },
     run: (command, args, options) =>
       Effect.promise(async () => {
+        if (command === "sh") {
+          const { stdout, stderr } = await exec(command, args);
+          return { code: 0, stdout, stderr };
+        }
         expect(command).toBe("adb");
         const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
         if (args[0] === "devices")
@@ -554,7 +684,7 @@ function androidHost() {
       hubInstalled: true,
       agentDeviceInstalled: true,
     }),
-    current: Effect.succeed(ready),
+    current: Effect.sync(() => ({ ...ready, devices: { ...ready.devices } })),
     ensureReady: () => Effect.succeed(ready),
     ensureAgentReady: () => Effect.succeed(ready),
     platformAvailability: (platform) => Effect.succeed({ platform, available: true }),
@@ -564,9 +694,9 @@ function androidHost() {
   return host;
 }
 
-function smokeLayer(exitCode: HolderExit) {
+function smokeLayer(exitCode: SmokeExit) {
   const service = makeWithHosts(
-    new Map([["local", androidHost()]]),
+    new Map([["local", androidHost(exitCode)]]),
     undefined,
     () => Effect.succeed(NodePath.join(stateDir, "config")),
     undefined,
@@ -577,10 +707,15 @@ function smokeLayer(exitCode: HolderExit) {
           stateDir,
           entryPath: NodePath.join(stateDir, "cli.mjs"),
         }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      release: () => Effect.succeed(exitCode === "fallback"),
       prune: (live) =>
         pruneAgentDeviceLaunchers({ stateDir, live }).pipe(Effect.provide(NodeServices.layer)),
     },
-    { fragpipeBin: binary, start: fragpipe(exitCode), pollMs: 60_000 },
+    {
+      fragpipeBin: binary,
+      start: fragpipe(typeof exitCode === "number" || exitCode === "timeout" ? exitCode : 0),
+      pollMs: 60_000,
+    },
   );
   return McpHttpServer.layerDeviceToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
@@ -602,8 +737,8 @@ function smokeLayer(exitCode: HolderExit) {
   );
 }
 
-const holderExits: HolderExit[] = [0, 4, "timeout"];
-it.live.each(holderExits)("Android smoke through device_close, holder exit %s", (exitCode) =>
+const holderExits: SmokeExit[] = [0, 4, "timeout", "daemon-error", "fallback", "stock"];
+it.live.each(holderExits)("Android smoke through device_close, teardown %s", (exitCode) =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const call = (name: string, args: Record<string, unknown>) =>
@@ -752,13 +887,25 @@ it.live.each(holderExits)("Android smoke through device_close, holder exit %s", 
         expect(await NodeFSP.readFile(NodePath.join(stateDir, "held"), "utf8")).toBe(resourceId);
       });
     }
+    const waiting = exitCode === "stock" ? exec(cli, ["wait"], { timeout: 5000 }) : undefined;
+    const stopped =
+      waiting &&
+      expect(waiting).rejects.toMatchObject({
+        stderr: expect.stringContaining("device_disconnected"),
+      });
+    if (waiting) {
+      const started = Promise.withResolvers<void>();
+      waiting.child.stdout!.once("data", () => started.resolve());
+      yield* Effect.promise(() => started.promise);
+    }
     const closed = yield* call("device_close", target);
-    if (exitCode !== 0) {
+    if (stopped) yield* Effect.promise(() => stopped);
+    if (exitCode === 4 || exitCode === "timeout" || exitCode === "daemon-error") {
       expect(closed.isError).toBe(true);
       expect((yield* call("device_close", target)).isError).toBe(true);
       return;
     }
-    expect(closed.isError).toBe(false);
+    expect(closed.isError, JSON.stringify(closed.content)).toBe(false);
     expect(closed.structuredContent).toEqual({});
     const listed = yield* call("device_list", { hostId: device.hostId });
     expect(listed.structuredContent).toMatchObject({
