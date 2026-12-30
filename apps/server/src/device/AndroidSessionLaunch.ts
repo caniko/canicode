@@ -159,7 +159,7 @@ export class AndroidSessionLaunch implements SessionCommandBackend {
     this.#launch = null;
   }
 
-  async relaunch(packageId: string) {
+  async relaunch(packageId: string, open?: (timeout: number) => Promise<void>) {
     this.installed(packageId);
     this.#launching = true;
     const deadline = performance.now() + 10_000;
@@ -170,20 +170,30 @@ export class AndroidSessionLaunch implements SessionCommandBackend {
       const startedAt = DateTime.nowUnsafe().epochMilliseconds;
       const logBoundary = (await shell("date", "+%s.%N")).trim();
       if (!/^\d{10}\.\d{9}$/.test(logBoundary)) throw failed;
-      await shell("am", "force-stop", "--user", "current", packageId);
-      const start = await shell(
-        "am",
-        "start",
-        "--user",
-        "current",
-        "-a",
-        "android.intent.action.MAIN",
-        "-c",
-        "android.intent.category.LAUNCHER",
-        "-p",
-        packageId,
-      );
-      if (/^Error|Activity not started/m.test(start)) throw failed;
+      if (open) {
+        // The bound CLI must start the automation session and the app together.
+        // Running am start as well would invalidate the launch boundary.
+        this.#check();
+        const remaining = Math.ceil(deadline - performance.now());
+        if (remaining <= 0) throw failed;
+        await open(remaining);
+        this.#check();
+      } else {
+        await shell("am", "force-stop", "--user", "current", packageId);
+        const start = await shell(
+          "am",
+          "start",
+          "--user",
+          "current",
+          "-a",
+          "android.intent.action.MAIN",
+          "-c",
+          "android.intent.category.LAUNCHER",
+          "-p",
+          packageId,
+        );
+        if (/^Error|Activity not started/m.test(start)) throw failed;
+      }
       while (performance.now() < deadline) {
         const pid = await this.#pid(packageId, deadline);
         if (pid !== null && !this.#seen.has(pid)) {

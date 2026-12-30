@@ -510,18 +510,21 @@ function sessionBackend(binding: MobileBinding): SessionCommandBackend {
         );
         if (result.code === 255 || /transport id .+not found/i.test(result.stderr)) invalidate();
         signal.throwIfAborted();
+        // SSH synthesizes a message when pidof finds no process and writes
+        // nothing. Preserve actual adb diagnostics as failures.
+        if (
+          result.code === 1 &&
+          argv[3] === "pidof" &&
+          !result.stdout &&
+          /^SSH command failed for .+ \(exit 1\)\.$/.test(result.stderr)
+        )
+          return { stdout: "", stderr: "" };
         if (result.code !== 0) throw result;
         if (Buffer.byteLength(result.stdout) > maxBuffer)
           throw new Error("Android output overflow");
         return result;
       },
     }),
-    async screenshot() {
-      const bytes = await Effect.runPromise(ready.devices.screenshot(route.device), { signal });
-      const png = extractPng(bytes);
-      if (!png) throw new Error("Incomplete Android capture");
-      return Buffer.from(png.buffer, png.byteOffset, png.byteLength);
-    },
   };
 }
 

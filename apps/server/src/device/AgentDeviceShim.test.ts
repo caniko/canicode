@@ -71,6 +71,11 @@ beforeEach(async () => {
       console.log(JSON.stringify({success:true, data:{platform:"android", appId:"${appId}"}}));
       process.exit(0);
     }
+    if (args[0] === "open" && args[2] === "--relaunch") {
+      writeFileSync(new URL("./open.json", import.meta.url), JSON.stringify(args), { flag: "wx" });
+      console.log(JSON.stringify({success:true, data:{appId:args[1]}}));
+      process.exit(0);
+    }
     if (args[0] === "screenshot") {
       writeFileSync(new URL("./capture.json", import.meta.url), JSON.stringify(args.slice(2)));
       copyFileSync(new URL("./screen.png", import.meta.url), args[1]);
@@ -475,7 +480,6 @@ function fragpipe(exitCode: HolderExit): NonNullable<Parameters<typeof makeFragp
 }
 
 function androidHost() {
-  let running = false;
   const device = {
     id: serial,
     platform: "android" as const,
@@ -495,11 +499,7 @@ function androidHost() {
       boot: () => Effect.die("Already booted"),
       attach: () => Effect.void,
       shutdown: () => Effect.die("Unexpected shutdown"),
-      screenshot: (target) =>
-        Effect.sync(() => {
-          expect(target.id).toBe(serial);
-          return screenshotPng(900, 1800);
-        }),
+      screenshot: () => Effect.die("Expected the bound automation session to capture"),
     },
     run: (command, args, options) =>
       Effect.promise(async () => {
@@ -520,15 +520,11 @@ function androidHost() {
           case "shell dumpsys window":
             return ok(`isKeyguardShowing=false\nmCurrentFocus=Window{u0 ${appId}/.MainActivity}`);
           case `shell pidof ${appId}`:
-            return running ? ok("521") : { ...ok(""), code: 1 };
+            return (await NodeFSP.readdir(stateDir)).includes("open.json")
+              ? ok("521")
+              : { code: 1, stdout: "", stderr: "SSH command failed for test (exit 1)." };
           case "shell date +%s.%N":
             return ok("1798650100.123456789");
-          case `shell am force-stop --user current ${appId}`:
-            running = false;
-            return ok("");
-          case `shell am start --user current -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p ${appId}`:
-            running = true;
-            return ok("Starting: Intent");
           case "shell cat /proc/521/stat":
             return ok(`521 (main) S ${"0 ".repeat(18)}89342 42`);
           case "logcat -d -T 1798650100.123456789 --pid=521 -v threadtime,epoch,usec":
@@ -692,6 +688,24 @@ it.live.each(holderExits)("Android smoke through device_close, holder exit %s", 
         }
         const launch = await run("open", appId, "--relaunch", "--json");
         expect(launch).toMatchObject({ appId, launchId: expect.any(String), pid: 521 });
+        const openArgs = JSON.parse(
+          await NodeFSP.readFile(NodePath.join(stateDir, "open.json"), "utf8"),
+        );
+        expect(openArgs).toEqual([
+          "open",
+          appId,
+          "--relaunch",
+          "--json",
+          "--platform",
+          "android",
+          "--serial",
+          serial,
+          "--config",
+          NodePath.join(stateDir, "config"),
+          "--session",
+          agentDevice.session,
+        ]);
+        expect(await run("snapshot", "-i")).toEqual(["snapshot", "-i", ...openArgs.slice(4)]);
         const live = {
           appId,
           launchId: launch.launchId,
@@ -710,6 +724,7 @@ it.live.each(holderExits)("Android smoke through device_close, holder exit %s", 
         expect(await run(...logs)).toEqual(lines);
         for (let i = 0; i < 3; i++) expect(await run(...sample)).toMatchObject(live);
         const out = NodePath.join(stateDir, "shot.png");
+        await NodeFSP.writeFile(NodePath.join(stateDir, "screen.png"), screenshotPng(900, 1800));
         expect(await run("screenshot", "--out", out, "--json")).toEqual({
           path: out,
           width: 800,
@@ -719,6 +734,13 @@ it.live.each(holderExits)("Android smoke through device_close, holder exit %s", 
           scaled: true,
         });
         expect((await NodeFSP.readFile(out)).readUInt32BE(20)).toBe(1600);
+        expect(await run("screenshot", "--overlay-refs", out)).toMatchObject({
+          path: out,
+          scaled: true,
+        });
+        expect(
+          JSON.parse(await NodeFSP.readFile(NodePath.join(stateDir, "capture.json"), "utf8")),
+        ).toEqual(["--overlay-refs", ...openArgs.slice(4)]);
         expect(await run(...sample)).toMatchObject(live);
         expect(await run(...logs)).toEqual(lines);
         expect(await run(...debug, "remove", "--app-id", appId)).toEqual({

@@ -107,32 +107,32 @@ const isInstall = Schema.is(
   }),
 );
 
-// agent-device detects the package from the APK. Never accept a client-supplied
-// package receipt, or infer the installed app from a filename.
-async function installAndroid(
+const isOpen = Schema.is(Schema.Struct({ success: Schema.Literal(true) }));
+
+// Only the trusted CLI may supply the install receipt or initialize the daemon
+// session. Keep both subprocesses inside the binding's revocation/drain path.
+async function runAndroidCli(
   android: AndroidSessionLaunch,
   node: string,
   entry: string,
   targetArgs: readonly string[],
-  apk: string,
-) {
+  args: readonly string[],
+  timeout: number,
+): Promise<unknown> {
   const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
   for (const key of Object.keys(env)) if (/^AGENT_DEVICE_/i.test(key)) delete env[key];
   android.signal.throwIfAborted();
-  const command = exec(node, [entry, "install", apk, "--json", ...targetArgs], {
+  const command = exec(node, [entry, ...args, "--json", ...targetArgs], {
     env,
-    timeout: 115_000,
+    timeout,
     killSignal: "SIGKILL",
   });
   const abort = () => command.child.kill("SIGKILL");
   android.signal.addEventListener("abort", abort, { once: true });
   try {
     const { stdout } = await command;
-    const receipt: unknown = JSON.parse(stdout);
-    if (!isInstall(receipt)) throw new Error("Missing Android install receipt");
-    const { appId } = receipt.data;
-    android.installed(appId);
-    return { ...receipt.data, installed: true };
+    android.signal.throwIfAborted();
+    return JSON.parse(stdout);
   } finally {
     android.signal.removeEventListener("abort", abort);
   }
@@ -253,20 +253,41 @@ async function bindSession(
           await backend.validate();
           if (!server.listening || backend.signal.aborted) return json({ error: disconnected });
         }
-        if (android && (name === "open" || name === "install")) {
+        if (android && entryPath && (name === "open" || name === "install")) {
           const args = argv.at(-1) === "--json" ? argv.slice(0, -1) : argv;
           const target = args[1];
           if (name === "open" && args.includes("--relaunch")) {
             if (args.length !== 3 || args[0] !== "open" || args[2] !== "--relaunch" || !target)
               throw new InvalidCommand({ message: "Expected open <package> --relaunch" });
-            return json({ result: await android.relaunch(target) });
-          }
-          if (name === "install" && args.length === 2 && args[0] === "install" && entryPath) {
-            if (!target || target.startsWith("-") || !target.endsWith(".apk"))
-              throw new InvalidCommand({ message: "Expected install <apk>" });
-            const result = await installAndroid(android, node, entryPath, targetArgs, target);
+            const result = await android.relaunch(target, async (timeout) => {
+              const receipt = await runAndroidCli(
+                android,
+                node,
+                entryPath,
+                targetArgs,
+                args,
+                timeout,
+              );
+              if (!isOpen(receipt)) throw new Error("Missing Android open receipt");
+            });
             await backend?.validate?.();
             return json({ result });
+          }
+          if (name === "install" && args.length === 2 && args[0] === "install") {
+            if (!target || target.startsWith("-") || !target.endsWith(".apk"))
+              throw new InvalidCommand({ message: "Expected install <apk>" });
+            const receipt = await runAndroidCli(
+              android,
+              node,
+              entryPath,
+              targetArgs,
+              args,
+              115_000,
+            );
+            if (!isInstall(receipt)) throw new Error("Missing Android install receipt");
+            await backend?.validate?.();
+            android.installed(receipt.data.appId);
+            return json({ result: { ...receipt.data, installed: true } });
           }
         }
         if (name === "help" && argv[1] === "mobile" && !backend?.execute) {
