@@ -50,7 +50,7 @@ const DeviceListTool = Tool.make("device_list", {
 
 const DeviceOpenTool = Tool.make("device_open", {
   description:
-    "Open a simulator or emulator in this thread's Device panel. Use `deviceId` and `hostId` from `device_list` or Fragpipe `selection`. Boots it if needed. Drive it with the returned `agent-device` command.",
+    "Boot or open in the Device panel with `deviceId` and `hostId` from `device_list` or Fragpipe `selection`. Use the returned `agent-device` command.",
   parameters: DeviceToolOpenInput,
   success: DeviceToolOpenResult,
   failure: DeviceToolFailure,

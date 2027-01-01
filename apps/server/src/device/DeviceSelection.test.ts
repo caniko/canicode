@@ -14,6 +14,7 @@ import {
   type DevicePlatform,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -45,10 +46,23 @@ const settings = {
   getSettings: Effect.succeed({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
 } as unknown as typeof ServerSettingsService.Service;
 
+const deviceHome = Context.Reference<string>("test/deviceHome", {
+  defaultValue: () => {
+    throw new Error("Missing scoped device home");
+  },
+});
+
 function run<A, E>(test: Effect.Effect<A, E, Effect.Services<ReturnType<typeof makeWithHosts>>>) {
   return test.pipe(
     Effect.provideService(ServerSettingsService, settings),
     Effect.provide(NodeCrypto.layerDigest),
+    Effect.provideServiceEffect(
+      deviceHome,
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* fs.makeTempDirectoryScoped({ prefix: "mobile-inventory-" });
+      }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+    ),
     Effect.scoped,
     Effect.timeout(3000),
   );
@@ -230,10 +244,18 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
           },
     upstream: () => Effect.succeed(null),
     run: (command: string, args: readonly string[]) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
         if (command === "hostname") return ok(state.owner);
         if (command === "sh") return ok("");
+        if (command === "node" && args[0] === "--experimental-sqlite") {
+          const home = yield* deviceHome;
+          const result = NodeChildProcess.spawnSync(process.execPath, args, {
+            env: { HOME: home, USERPROFILE: home },
+            encoding: "utf8",
+          });
+          return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+        }
         if (command === "node")
           return ok(`Name: ${state.avd}\nDevice: Pixel\nTag/ABI: default/x86_64\n`);
         if (args[0] === "devices")
@@ -651,6 +673,23 @@ it.effect("advances host revisions across interleaved Android and x86Sim opens i
   ),
 );
 
+it.effect("never reuses a host revision across independent device services in one ms", () =>
+  run(
+    Effect.gen(function* () {
+      const android = fixture(machine("local"));
+      const simulator = machine("x86sim:local", "ios");
+      simulator.state.serial = udid;
+      const ios = fixture(simulator);
+      const first = yield* android.make();
+      const second = yield* ios.make();
+      yield* first.openSelected(request("local"));
+      yield* second.openSelected(request("x86sim:local"));
+      expect(ios.inventories[0]!.hostId).toBe(android.inventories[0]!.hostId);
+      expect(ios.inventories[0]!.revision).toBeGreaterThan(android.inventories[0]!.revision);
+    }),
+  ),
+);
+
 it.live("reports host removal instead of selecting the previous screenshot target", () =>
   run(
     Effect.gen(function* () {
@@ -782,7 +821,7 @@ it.live.each([
     const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "avd-lookup-" });
     const sdk = `${cwd}/sdk with spaces`;
     const bin = `${cwd}/bin`;
-    const env: NodeJS.ProcessEnv = { PATH: `.:${bin}` };
+    const env: NodeJS.ProcessEnv = { PATH: `.:${bin}`, HOME: cwd, USERPROFILE: cwd };
     const executable = Effect.fnUntraced(function* (dir: string, name: string, body: string) {
       yield* fs.makeDirectory(dir, { recursive: true });
       yield* fs.writeFileString(`${dir}/${name}`, `#!/bin/sh\n${body}\n`, { mode: 0o755 });

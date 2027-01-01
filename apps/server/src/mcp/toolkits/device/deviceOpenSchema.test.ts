@@ -62,7 +62,12 @@ it.effect("device_open advertises and decodes exactly one deviceId or Fragpipe s
     const base = { hostId: "local", platform: "android" };
     const selection = { policy: "fragpipe", target: "auto", avd: "canix-pixel7-api35" };
     const deviceId = "emulator-5554";
-    for (const input of [{ ...base, selection }, { ...base, deviceId }, { deviceId }]) {
+    for (const input of [
+      { ...base, selection },
+      { ...base, deviceId },
+      { deviceId },
+      { selection: { ...selection, preferSerials: ["A", "B"] } },
+    ]) {
       expect(advertised(input)).toBe(true);
       expect(decode(input)).toEqual(input);
       expect(decodeMcp(input)).toEqual(input);
@@ -78,6 +83,10 @@ it.effect("device_open advertises and decodes exactly one deviceId or Fragpipe s
       { deviceId: "" },
       { deviceId: " " },
       { selection: { ...selection, preferSerials: ["A", "A"] } },
+      { selection: { ...selection, preferSerials: ["A", " A "] } },
+      { selection: { ...selection, preferSerials: ["A "] } },
+      { selection: { ...selection, preferSerials: [""] } },
+      { selection: { ...selection, preferSerials: null } },
     ]) {
       expect(advertised(input)).toBe(false);
       expect(() => decode(input)).toThrow(Schema.SchemaError);

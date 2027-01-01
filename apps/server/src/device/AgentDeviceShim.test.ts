@@ -713,6 +713,13 @@ function smokeLayer(exitCode: SmokeExit) {
     },
     {
       fragpipeBin: binary,
+      runLocalNode: (args) =>
+        Effect.promise(async () => {
+          const { stdout } = await exec(process.execPath, args, {
+            env: { HOME: stateDir, USERPROFILE: stateDir },
+          });
+          return { code: 0, stdout };
+        }),
       start: fragpipe(typeof exitCode === "number" || exitCode === "timeout" ? exitCode : 0),
       pollMs: 60_000,
     },

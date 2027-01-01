@@ -248,6 +248,18 @@ const isDecision = Schema.is(DeviceSelectionMeta);
 const isToolFailure = Schema.is(DeviceToolUnavailableError);
 const inventoryFingerprint = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
+// Allocate on the device host, not in a server instance. All connection aliases,
+// platforms and server restarts share one atomic counter in the device user's home.
+const allocateRevision = String.raw`
+const path = require("node:path");
+const dir = path.join(require("node:os").homedir(), ".t3", "device");
+require("node:fs").mkdirSync(dir, { recursive: true, mode: 0o700 });
+const db = new (require("node:sqlite").DatabaseSync)(path.join(dir, "inventory.sqlite"));
+db.exec("PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)");
+const row = db.prepare("INSERT INTO counter VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET revision=max(revision+1, excluded.revision) RETURNING revision").get(Number(process.argv[1]));
+db.close();
+console.log(row.revision);`;
+
 interface MobileLease {
   readonly resourceId: string;
   readonly lost: AbortSignal;
@@ -441,6 +453,9 @@ interface MobileOptions extends MobileDiscovery {
   readonly fragpipeBin?: string | undefined;
   readonly start?: StartFragpipe;
   readonly pollMs?: number;
+  readonly runLocalNode?: (
+    args: readonly string[],
+  ) => Effect.Effect<{ code: number | null; stdout: string }, DeviceToolUnavailableError>;
 }
 
 interface MobileBinding {
@@ -1719,15 +1734,31 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
     });
 
-  type HostRevisions = { latest: number } & Partial<
-    Record<DevicePlatform, { fingerprint: string; changedAt: number }>
-  >;
-  const revisions = new Map<string, HostRevisions>();
+  const nextRevision = Effect.fn("DeviceService.nextRevision")(function* (
+    ready: DeviceAgentReadiness,
+    local: boolean,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const args = ["--experimental-sqlite", "-e", allocateRevision, String(Math.max(1, now))];
+    // x86Sim is local but deliberately does not expose a host command runner.
+    const result =
+      local && mobile.runLocalNode
+        ? yield* mobile.runLocalNode(args)
+        : yield* ready.run(ready.nodePath, args, { timeoutMs: 5000 });
+    const revision = Number(result.stdout.trim());
+    if (result.code !== 0 || !Number.isSafeInteger(revision) || revision <= 0)
+      return yield* mobileFailure("unavailable");
+    return revision;
+  });
+
+  // Keep the observed route version separate from the host-wide wire counter.
+  // A change and reversal during acquisition must still invalidate the lease.
+  const versions = new Map<string, { fingerprint: string }>();
   const snapshot = Effect.fn("DeviceService.mobileInventory")(function* (
     ready: DeviceAgentReadiness,
     hostId: string,
     platform: DevicePlatform,
-    profilesAvailable = true,
+    profilesAvailable: boolean,
   ) {
     const { routes, complete: discovered } = yield* discoverMobile(ready, hostId, platform, mobile);
     // Discovery only runs avdmanager for stopped AVDs. An empty list cannot
@@ -1760,23 +1791,13 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       devices,
       routes.map((route) => route.transportId),
     ]);
-    // Wire revisions belong to the host, but an interleaved iOS selection must
-    // not invalidate an unchanged Android decision while it acquires a lease.
-    const now = yield* Clock.currentTimeMillis;
-    let host = revisions.get(hostId);
-    if (!host) {
-      host = { latest: 0 };
-      revisions.set(hostId, host);
-    }
-    const revision = Math.max(now, host.latest + 1);
-    host.latest = revision;
-    let version = host[platform];
+    const key = `${platform}:${hostId}`;
+    let version = versions.get(key);
     if (version?.fingerprint !== fingerprint) {
-      version = { fingerprint, changedAt: revision };
-      host[platform] = version;
+      version = { fingerprint };
+      versions.set(key, version);
     }
-    const inventory: Inventory = { schema: 1, hostId, revision, complete, devices };
-    return { inventory, routes, changedAt: version.changedAt };
+    return { complete, devices, routes, version };
   });
 
   const retire = (binding: MobileBinding, lost: boolean) =>
@@ -1814,18 +1835,26 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const owner = yield* mobileHostId(hostId, ready.run);
     const profilesAvailable = availability.reason !== SSH_AVD_MANAGER_MISSING;
     const first = yield* snapshot(ready, owner, platform, profilesAvailable);
+    const revision = yield* nextRevision(ready, summary.kind === "local");
+    const inventory: Inventory = {
+      schema: 1,
+      hostId: owner,
+      revision,
+      complete: first.complete,
+      devices: first.devices,
+    };
     const cliError = (error: unknown) =>
       isToolFailure(error) ? error : mobileFailure("unavailable");
     const meta = yield* Effect.tryPromise({
-      try: () => fragpipe.decide(first.inventory, platform, selection, workspaceRoot ?? "/"),
+      try: () => fragpipe.decide(inventory, platform, selection, workspaceRoot ?? "/"),
       catch: cliError,
     });
     const { resourceId } = meta;
-    const selected = first.inventory.devices.find((row) => row.id === meta.deviceId);
-    if (!first.inventory.complete) return yield* mobileFailure("inventory_incomplete");
+    const selected = first.devices.find((row) => row.id === meta.deviceId);
+    if (!first.complete) return yield* mobileFailure("inventory_incomplete");
     if (
       meta.hostId !== owner ||
-      meta.revision !== first.inventory.revision ||
+      meta.revision !== revision ||
       !selected ||
       (selection.simulator !== undefined && selected.id !== selection.simulator) ||
       selected.resourceId !== resourceId ||
@@ -1870,11 +1899,21 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               return yield* mobileFailure("device_disconnected");
           });
           yield* checkHost;
-          const fresh = yield* snapshot(ready, owner, platform);
+          const currentAvailability =
+            summary.kind === "ssh" && platform === "android"
+              ? yield* ensurePlatform(host, platform)
+              : availability;
+          const fresh = yield* snapshot(
+            ready,
+            owner,
+            platform,
+            currentAvailability.reason !== SSH_AVD_MANAGER_MISSING,
+          );
+          if (!fresh.complete) return yield* mobileFailure("inventory_incomplete");
           const route = fresh.routes.find(({ row }) => row.id === meta.deviceId);
-          if (fresh.inventory.devices.some((row) => row.resourceId === resourceId && row.busy))
+          if (fresh.devices.some((row) => row.resourceId === resourceId && row.busy))
             return yield* mobileFailure("device_busy");
-          if (!route || fresh.changedAt !== first.changedAt)
+          if (!route || fresh.version !== first.version)
             return yield* mobileFailure("device_disconnected");
           const ids = new Set<string>();
           const otherPhones =
@@ -2951,6 +2990,13 @@ export const make = Effect.gen(function* () {
       ),
       ...Option.getOrUndefined(yield* Effect.serviceOption(MobileDevicePolicy)),
       fragpipeBin: yield* packagedFragpipe,
+      runLocalNode: (args) =>
+        resolveNodeExecutable("Device automation").pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+          Effect.flatMap((command) => runner.run({ command, args, timeout: 5000 })),
+          Effect.mapError(() => mobileFailure("unavailable")),
+        ),
     },
   );
   const hostContext =
