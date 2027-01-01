@@ -89,6 +89,7 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as SshDeviceHost from "./SshDeviceHost.ts";
+import { SSH_AVD_MANAGER_MISSING } from "./sshDeviceScript.ts";
 import * as SimlockDeviceHost from "./SimlockDeviceHost.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
@@ -1338,6 +1339,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         reason: availability.reason ?? "Platform toolchain missing.",
       });
     }
+    return availability;
   });
 
   const startDevice = Effect.fn("DeviceService.startDevice")(function* (
@@ -1552,8 +1554,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ready: DeviceAgentReadiness,
     hostId: string,
     platform: DevicePlatform,
+    profilesAvailable = true,
   ) {
-    const { routes, complete } = yield* discoverMobile(ready, hostId, platform, mobile);
+    const { routes, complete: discovered } = yield* discoverMobile(ready, hostId, platform, mobile);
+    // Discovery only runs avdmanager for stopped AVDs. An empty list cannot
+    // establish completeness if the SSH probe couldn't find it in the first place.
+    const complete = discovered && profilesAvailable;
     const { state } = yield* SynchronizedRef.get(stateRef);
     const occupied = new Set<string>();
     for (const { row } of routes) {
@@ -1621,11 +1627,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const available = summary.platforms.filter((p) => p.available);
     const platform = requested ?? (available.length === 1 ? available[0]!.platform : undefined);
     if (!platform) return yield* mobileFailure("ambiguous_target");
-    yield* ensurePlatform(host, platform);
+    const availability = yield* ensurePlatform(host, platform);
     const ready = yield* agentReadinessIfSupported(hostId);
     if (!ready || hosts.get(hostId) !== host) return yield* mobileFailure("unauthorized");
     const owner = yield* mobileHostId(hostId, ready.run);
-    const first = yield* snapshot(ready, owner, platform);
+    const profilesAvailable = availability.reason !== SSH_AVD_MANAGER_MISSING;
+    const first = yield* snapshot(ready, owner, platform, profilesAvailable);
     const cliError = (error: unknown) =>
       isToolFailure(error) ? error : mobileFailure("unavailable");
     const meta = yield* Effect.tryPromise({
