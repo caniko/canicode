@@ -581,8 +581,8 @@ export const DeviceSelection = Schema.Struct({
   target: Schema.optional(Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"])),
   transport: Schema.optional(Schema.Literals(["auto", "usb", "wifi", "emulator", "worker", "x86sim"])),
   serial: Schema.optional(TrimmedNonEmptyString),
-  preferSerials: Schema.optional(
-    Schema.Array(TrimmedNonEmptyString).check(
+  preferSerials: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(/^\S(?:[\s\S]*\S)?$/u))).check(
       Schema.makeFilter(
         (serials) => new Set(serials).size === serials.length || "Duplicate serial.",
         { toJsonSchema: () => ({ uniqueItems: true }) },
