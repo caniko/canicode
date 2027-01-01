@@ -9041,6 +9041,10 @@
   "27462e1470f4846e": "음성 입력 준비 중",
   "3711f35d0ee40449": "첨부한 컨텍스트를 아직 이 메시지로 가져오는 중입니다.",
   "1d6c2422201ab3f4": "칩이 확인되면 다시 보내세요.",
+  "0be828336ddc6835": "멀티스레드 계획 미리 보기",
+  "93ee3ce822b1881b": "The plan exceeds 512 KiB. Shorten it and try again.",
+  "85f2a8e69c1b1901": "Could not read the file as UTF-8.",
+  "d1a544b5c08bbcdd": "이 파일은 비어 있습니다.",
   "62a79f2a27bb1017": [["titles"], "에 답장하는 중"],
   "4735b9b3b4d00deb": "답장 대상",
   "10f20fe7ed18a8e2": "답장 취소",
@@ -9081,7 +9085,6 @@
   "94722bcbd8fb621e": "메시지를 보내려면 설정에서 제공자를 사용하도록 설정하세요",
   "aa043d5d3cbc027c": "제안된 프롬프트 사용",
   "1729510a38d64340": "실시간 받아쓰기",
-  "2b7e0e1460cc841d": "Parse multi-thread plan-graph",
   "f8f53a7be3e36bb7": [
     {
       "i": 1,
@@ -11815,9 +11818,7 @@
   "9be2bafad90ce3a1": "Retry loading snapshots",
   "7d4826815d8303ce": "Could not delete the snapshot.",
   "2f94d2fde196f85e": "Some snapshots are unavailable.",
-  "93ee3ce822b1881b": "The plan exceeds 512 KiB. Shorten it and try again.",
   "e4ed8daa2f0306b1": "Choose one .md or .txt file.",
-  "85f2a8e69c1b1901": "Could not read the file as UTF-8.",
   "6e23fb975a38da26": "Target",
   "d214ea6f26024cf5": "Handoff",
   "8e862000d5621695": "Ceiling",

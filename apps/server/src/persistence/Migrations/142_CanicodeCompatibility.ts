@@ -14,7 +14,7 @@ import {
 } from "../MigrationHistoryClassifier.ts";
 import ComposerDrafts from "./138_ComposerDrafts.ts";
 import ExecutionPlans from "./139_ExecutionPlans.ts";
-import { createExecutionRuns } from "./140_ExecutionRuns.ts";
+import createExecutionRuns from "./140_ExecutionRuns.ts";
 
 export const installOperatorIndexes = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

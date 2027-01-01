@@ -369,6 +369,7 @@
     ["code"],
     ". Godkänn den bara om koden stämmer."
   ],
+  "f2948bbb0221fafa": "Det gick inte att skicka återställningsbeslutet.",
   "e7a37653f2b87ef6": "Kunde inte stänga av enheten",
   "dcf0f00c5d2ac4a2": "Enheter",
   "18457433acb0b0d5": ["Försök igen med ", ["host"]],

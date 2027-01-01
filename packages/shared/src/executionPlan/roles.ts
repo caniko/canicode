@@ -30,7 +30,7 @@ const integrator = ModelRoleId.make("integrator");
 const reviewer = ModelRoleId.make("reviewer_standard");
 const adversarial = ModelRoleId.make("reviewer_adversarial");
 
-export const BUILT_IN_ROLES: readonly BuiltInRoleDefinition[] = [
+const BUILT_IN_ROLES: readonly BuiltInRoleDefinition[] = [
   { id: architect, side: "run", preferredEffort: "xhigh" },
   { id: standard, side: "run", preferredEffort: "high" },
   { id: complex, side: "run", preferredEffort: "xhigh" },

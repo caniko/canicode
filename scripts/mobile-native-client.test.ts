@@ -25,47 +25,46 @@ const isolatedHome = (environment: Record<string, string> = {}, marker = false) 
   });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("local build cache", (it) => {
+  it.effect("keeps local builds off if the marker cannot be checked", () =>
+    Effect.gen(function* () {
+      const { home, env, fs, path } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" });
+      yield* fs.writeFileString(path.join(home, ".config"), "not a directory");
+      const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.flip,
+      );
+      assert.instanceOf(error, NativeClientError);
+      assert.include(error.message, "could not check");
+    }),
+  );
 
-    it.effect("keeps local builds off if the marker cannot be checked", () =>
-      Effect.gen(function* () {
-        const { home, env, fs, path } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" });
-        yield* fs.writeFileString(path.join(home, ".config"), "not a directory");
-        const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
-          Effect.provideService(HostProcess.Environment, env),
-          Effect.flip,
-        );
-        assert.instanceOf(error, NativeClientError);
-        assert.include(error.message, "could not check");
-      }),
-    );
+  it.effect("keeps local builds off when the existing marker overrides the environment", () =>
+    Effect.gen(function* () {
+      const { env, home } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" }, true);
+      const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.flip,
+      );
+      assert.instanceOf(error, NativeClientError);
+      assert.include(error.message, "never builds one (~/.config/t3-task-cache/remote-only");
+      assert.include(error.message, "vp run mobile:install android --prepare --abi arm64-v8a");
+    }),
+  );
 
-    it.effect("keeps local builds off when the existing marker overrides the environment", () =>
-      Effect.gen(function* () {
-        const { env, home } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "local" }, true);
-        const error = yield* resolveArtifact(home, "android", "arm64-v8a", fingerprint).pipe(
-          Effect.provideService(HostProcess.Environment, env),
-          Effect.flip,
-        );
-        assert.instanceOf(error, NativeClientError);
-        assert.include(error.message, "never builds one (~/.config/t3-task-cache/remote-only");
-        assert.include(error.message, "vp run mobile:install android --prepare --abi arm64-v8a");
-      }),
-    );
-
-    it.effect("still uses a client that is already cached here", () =>
-      Effect.gen(function* () {
-        const { fs, path, env, home } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "remote" });
-        const directory = path.join(
-          home,
-          ".cache/t3code/native-clients/artifacts/android/development-x86_64",
-          fingerprint,
-        );
-        yield* fs.makeDirectory(directory, { recursive: true });
-        yield* fs.writeFileString(path.join(directory, "app-debug.apk"), "apk");
-        const artifact = yield* resolveArtifact(home, "android", "x86_64", fingerprint).pipe(
-          Effect.provideService(HostProcess.Environment, env),
-        );
-        assert.strictEqual(artifact.source, "local");
-      }),
-    );
+  it.effect("still uses a client that is already cached here", () =>
+    Effect.gen(function* () {
+      const { fs, path, env, home } = yield* isolatedHome({ T3_NATIVE_CLIENT_BUILD: "remote" });
+      const directory = path.join(
+        home,
+        ".cache/t3code/native-clients/artifacts/android/development-x86_64",
+        fingerprint,
+      );
+      yield* fs.makeDirectory(directory, { recursive: true });
+      yield* fs.writeFileString(path.join(directory, "app-debug.apk"), "apk");
+      const artifact = yield* resolveArtifact(home, "android", "x86_64", fingerprint).pipe(
+        Effect.provideService(HostProcess.Environment, env),
+      );
+      assert.strictEqual(artifact.source, "local");
+    }),
+  );
 });

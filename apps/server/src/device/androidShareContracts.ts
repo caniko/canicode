@@ -1,5 +1,4 @@
 import type { AuthSessionId, DeviceId, ThreadId } from "@t3tools/contracts";
-import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
@@ -23,7 +22,7 @@ import type * as DeviceHost from "./DeviceHost.ts";
  * Pure interface / service-tag definitions only; implementations live in Waves 1–3.
  */
 
-export const ANDROID_SHARE_CLOSE_REASONS = [
+const ANDROID_SHARE_CLOSE_REASONS = [
   "released",
   "expired",
   "session_invalidated",
@@ -40,7 +39,7 @@ export const ANDROID_SHARE_CLOSE_REASONS = [
 export const AndroidShareCloseReason = Schema.Literals(ANDROID_SHARE_CLOSE_REASONS);
 export type AndroidShareCloseReason = typeof AndroidShareCloseReason.Type;
 
-export const ANDROID_SHARE_QUEUE_ENTRY_STATUSES = [
+const ANDROID_SHARE_QUEUE_ENTRY_STATUSES = [
   "waiting",
   "claiming",
   "claimed",
@@ -299,11 +298,6 @@ export interface AndroidShareQueueServiceShape {
     deviceId: DeviceId,
   ) => Effect.Effect<ReadonlyArray<AndroidShareQueueEntry>, AndroidShareQueueStoreError>;
 }
-
-export class AndroidShareQueueService extends Context.Service<
-  AndroidShareQueueService,
-  AndroidShareQueueServiceShape
->()("t3/device/androidShareContracts/AndroidShareQueueService") {}
 
 export type PhysicalDeviceHostService = DeviceHost.DeviceHost["Service"];
 

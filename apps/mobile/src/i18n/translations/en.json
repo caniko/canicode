@@ -366,6 +366,7 @@
     ["code"],
     ". Approve it only if that code matches."
   ],
+  "f2948bbb0221fafa": "Could not submit the reset decision.",
   "e7a37653f2b87ef6": "Could not shut down device",
   "dcf0f00c5d2ac4a2": "Devices",
   "18457433acb0b0d5": ["Retry ", ["host"]],

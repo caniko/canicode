@@ -70,7 +70,11 @@ it("binds peers by explicit environment ID or Canix endpoint URLs, never display
   ).toEqual({ kind: "matched", host: "atlas" });
   expect(
     resolveFleetixHostForPeer(
-      { environmentId: "env-atlas", label: "nomad", urls: ["https://c2-atlas-can.lan.example.test"] },
+      {
+        environmentId: "env-atlas",
+        label: "nomad",
+        urls: ["https://c2-atlas-can.lan.example.test"],
+      },
       new Map(),
     ),
   ).toEqual({ kind: "matched", host: "atlas" });
@@ -380,39 +384,41 @@ it.effect("admits a host, marks running immediately, renews, and releases confir
   }),
 );
 
-it.effect("decodes nullable headroom in status snapshots and fails closed on conflicting URLs", () =>
-  Effect.gen(function* () {
-    const { placement } = yield* fixture(
-      { CANICODE_FLEETIX_PLACEMENT: "1" },
-      {
-        statusData: {
-          recommendedHost: "atlas",
-          hosts: {
-            atlas: status("atlas", { state: "free", remainingHeadroomBytes: 16_000 }),
-            nomad: status("nomad", {
-              state: "unknown",
-              stale: true,
-              remainingHeadroomBytes: null,
-            }),
+it.effect(
+  "decodes nullable headroom in status snapshots and fails closed on conflicting URLs",
+  () =>
+    Effect.gen(function* () {
+      const { placement } = yield* fixture(
+        { CANICODE_FLEETIX_PLACEMENT: "1" },
+        {
+          statusData: {
+            recommendedHost: "atlas",
+            hosts: {
+              atlas: status("atlas", { state: "free", remainingHeadroomBytes: 16_000 }),
+              nomad: status("nomad", {
+                state: "unknown",
+                stale: true,
+                remainingHeadroomBytes: null,
+              }),
+            },
           },
         },
-      },
-    );
-    const ranked = yield* placement.rankLinks([
-      { environmentId: "env-atlas", label: "Atlas", urls: ["https://c2-atlas-can.lan.test"] },
-      nomadPeer,
-    ]);
-    expect(ranked.map((entry) => entry.host)).toEqual(["atlas"]);
-    expect(
-      yield* Effect.flip(
-        placement.resolveTargetHost({
-          environmentId: "env-ambiguous",
-          label: "Both",
-          urls: ["https://c2-atlas-can.lan.test", "https://c2-nomad-can.vpn.test"],
-        }),
-      ),
-    ).toMatchObject({ _tag: "FleetixPlacementBusyError", reason: "ambiguous_host" });
-  }),
+      );
+      const ranked = yield* placement.rankLinks([
+        { environmentId: "env-atlas", label: "Atlas", urls: ["https://c2-atlas-can.lan.test"] },
+        nomadPeer,
+      ]);
+      expect(ranked.map((entry) => entry.host)).toEqual(["atlas"]);
+      expect(
+        yield* Effect.flip(
+          placement.resolveTargetHost({
+            environmentId: "env-ambiguous",
+            label: "Both",
+            urls: ["https://c2-atlas-can.lan.test", "https://c2-nomad-can.vpn.test"],
+          }),
+        ),
+      ).toMatchObject({ _tag: "FleetixPlacementBusyError", reason: "ambiguous_host" });
+    }),
 );
 
 it.effect("refuses busy and malformed claims without starting a heartbeat", () =>
@@ -570,9 +576,9 @@ it.effect.each(["release pending", "grant reply delayed"] as const)(
       }
 
       const retry = yield* Effect.scoped(
-        placement.acquireClaim(input).pipe(
-          Effect.tap((handle) => Effect.sync(() => Option.getOrUndefined(handle)?.detach())),
-        ),
+        placement
+          .acquireClaim(input)
+          .pipe(Effect.tap((handle) => Effect.sync(() => Option.getOrUndefined(handle)?.detach()))),
       ).pipe(Effect.flip, Effect.forkScoped);
       yield* Deferred.await(retryGrant);
       if (ordering === "grant reply delayed") {
@@ -585,7 +591,10 @@ it.effect.each(["release pending", "grant reply delayed"] as const)(
       const result = yield* Fiber.await(retry);
       yield* Deferred.succeed(finishRelease, undefined);
       yield* Fiber.join(orphan);
-      expect(result).toMatchObject({ _tag: "Success", value: { _tag: "FleetixPlacementBusyError" } });
+      expect(result).toMatchObject({
+        _tag: "Success",
+        value: { _tag: "FleetixPlacementBusyError" },
+      });
       expect(calls.filter(({ args }) => args[4] === "release").map(({ args }) => args)).toEqual([
         releaseUnconfirmed,
       ]);
@@ -900,203 +909,206 @@ it.effect("does not release an unowned Hub grant until its release intent can be
   }),
 );
 
-it.effect("hands off persisted live claims unfenced on shutdown and drops lost leases on resume", () =>
-  Effect.gen(function* () {
-    // Unpersisted claim interrupted before launch: release unconfirmed.
-    const unpersisted = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
-    const acquired1 = yield* Deferred.make<void>();
-    const fiber1 = yield* Effect.scoped(
-      unpersisted.placement
-        .acquireClaim(input)
-        .pipe(Effect.andThen(Deferred.succeed(acquired1, undefined)), Effect.andThen(Effect.never)),
-    ).pipe(Effect.forkScoped);
-    yield* Deferred.await(acquired1);
-    yield* Fiber.interrupt(fiber1);
-    expect(unpersisted.calls.map(({ args }) => args[4])).toEqual(["claim", "release"]);
-    expect(unpersisted.calls[1]?.args).toEqual(releaseUnconfirmed);
+it.effect(
+  "hands off persisted live claims unfenced on shutdown and drops lost leases on resume",
+  () =>
+    Effect.gen(function* () {
+      // Unpersisted claim interrupted before launch: release unconfirmed.
+      const unpersisted = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
+      const acquired1 = yield* Deferred.make<void>();
+      const fiber1 = yield* Effect.scoped(
+        unpersisted.placement
+          .acquireClaim(input)
+          .pipe(
+            Effect.andThen(Deferred.succeed(acquired1, undefined)),
+            Effect.andThen(Effect.never),
+          ),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(acquired1);
+      yield* Fiber.interrupt(fiber1);
+      expect(unpersisted.calls.map(({ args }) => args[4])).toEqual(["claim", "release"]);
+      expect(unpersisted.calls[1]?.args).toEqual(releaseUnconfirmed);
 
-    // Persisted live claim interrupted on coordinator shutdown: do NOT fence/release it!
-    const persisted = yield* fixture(
-      { CANICODE_FLEETIX_PLACEMENT: "1" },
-      { firstReleaseResult: output(null, 1) },
-    );
-    const acquired2 = yield* Deferred.make<void>();
-    const fiber2 = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = Option.getOrThrow(yield* persisted.placement.acquireClaim(input));
-        handle.markPersisted();
-        yield* Deferred.succeed(acquired2, undefined);
-        return yield* Effect.never;
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Deferred.await(acquired2);
-    yield* Fiber.interrupt(fiber2);
-    expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim"]);
+      // Persisted live claim interrupted on coordinator shutdown: do NOT fence/release it!
+      const persisted = yield* fixture(
+        { CANICODE_FLEETIX_PLACEMENT: "1" },
+        { firstReleaseResult: output(null, 1) },
+      );
+      const acquired2 = yield* Deferred.make<void>();
+      const fiber2 = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const handle = Option.getOrThrow(yield* persisted.placement.acquireClaim(input));
+          handle.markPersisted();
+          yield* Deferred.succeed(acquired2, undefined);
+          return yield* Effect.never;
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(acquired2);
+      yield* Fiber.interrupt(fiber2);
+      expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim"]);
 
-    // Closing a resumed claim only stops its pulse; the saved task owns release and its retry.
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const resumed = Option.getOrThrow(yield* persisted.placement.resumeClaim(claim));
-        resumed.confirmStopped();
-      }),
-    );
-    expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim", "heartbeat"]);
-    expect(
-      yield* persisted.placement.releasePersistedClaim(claim, confirmedProof),
-    ).toBe(false);
-    expect(
-      yield* persisted.placement.releasePersistedClaim(claim, confirmedProof),
-    ).toBe(true);
-    expect(persisted.calls.slice(2).map(({ args }) => args)).toEqual([
-      releaseConfirmed,
-      releaseConfirmed,
-    ]);
+      // Closing a resumed claim only stops its pulse; the saved task owns release and its retry.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const resumed = Option.getOrThrow(yield* persisted.placement.resumeClaim(claim));
+          resumed.confirmStopped();
+        }),
+      );
+      expect(persisted.calls.map(({ args }) => args[4])).toEqual(["claim", "heartbeat"]);
+      expect(yield* persisted.placement.releasePersistedClaim(claim, confirmedProof)).toBe(false);
+      expect(yield* persisted.placement.releasePersistedClaim(claim, confirmedProof)).toBe(true);
+      expect(persisted.calls.slice(2).map(({ args }) => args)).toEqual([
+        releaseConfirmed,
+        releaseConfirmed,
+      ]);
 
-    // Lost/fenced claim on resume returns Option.none() without beating or releasing it.
-    const lost = yield* fixture(
-      { CANICODE_FLEETIX_PLACEMENT: "1" },
-      { heartbeatResult: { ...output(null, 1), stderr: "ClaimFenced: claim was fenced" } },
-    );
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        expect(yield* lost.placement.resumeClaim(claim)).toEqual(Option.none());
-      }),
-    );
-    expect(lost.calls.map(({ args }) => args[4])).toEqual(["heartbeat"]);
+      // Lost/fenced claim on resume returns Option.none() without beating or releasing it.
+      const lost = yield* fixture(
+        { CANICODE_FLEETIX_PLACEMENT: "1" },
+        { heartbeatResult: { ...output(null, 1), stderr: "ClaimFenced: claim was fenced" } },
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          expect(yield* lost.placement.resumeClaim(claim)).toEqual(Option.none());
+        }),
+      );
+      expect(lost.calls.map(({ args }) => args[4])).toEqual(["heartbeat"]);
 
-    // Transient heartbeat errors (timeouts or generic credential/cert "expired" diagnostics)
-    // must keep renewing instead of abandoning the lease.
-    const transient = yield* fixture(
-      { CANICODE_FLEETIX_PLACEMENT: "1", CANICODE_FLEETIX_CLAIM_TTL_SECS: "30" },
-      {
-        heartbeatResult: (attempt) =>
-          attempt === 1
-            ? { ...output(null, 1), stderr: "TLS certificate expired; retry later" }
-            : output(claim),
-      },
-    );
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        expect(yield* transient.placement.resumeClaim(claim)).not.toEqual(Option.none());
-        yield* TestClock.adjust("10 seconds");
-        yield* Deferred.await(transient.pulsed);
-      }),
-    );
-    expect(transient.calls.map(({ args }) => args[4])).toEqual(["heartbeat", "heartbeat"]);
+      // Transient heartbeat errors (timeouts or generic credential/cert "expired" diagnostics)
+      // must keep renewing instead of abandoning the lease.
+      const transient = yield* fixture(
+        { CANICODE_FLEETIX_PLACEMENT: "1", CANICODE_FLEETIX_CLAIM_TTL_SECS: "30" },
+        {
+          heartbeatResult: (attempt) =>
+            attempt === 1
+              ? { ...output(null, 1), stderr: "TLS certificate expired; retry later" }
+              : output(claim),
+        },
+      );
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          expect(yield* transient.placement.resumeClaim(claim)).not.toEqual(Option.none());
+          yield* TestClock.adjust("10 seconds");
+          yield* Deferred.await(transient.pulsed);
+        }),
+      );
+      expect(transient.calls.map(({ args }) => args[4])).toEqual(["heartbeat", "heartbeat"]);
 
-    // detach() stops pulse without releasing the shared claim.
-    const detached = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const handle = Option.getOrThrow(yield* detached.placement.acquireClaim(input));
-        handle.detach();
-      }),
-    );
-    expect(detached.calls.map(({ args }) => args[4])).toEqual(["claim"]);
-  }),
+      // detach() stops pulse without releasing the shared claim.
+      const detached = yield* fixture({ CANICODE_FLEETIX_PLACEMENT: "1" });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const handle = Option.getOrThrow(yield* detached.placement.acquireClaim(input));
+          handle.detach();
+        }),
+      );
+      expect(detached.calls.map(({ args }) => args[4])).toEqual(["claim"]);
+    }),
 );
 
-it.effect("PeerForwarding.links attaches advisory Fleetix placement and skips read-only links for recommendation", () =>
-  Effect.gen(function* () {
-    const now = DateTime.makeUnsafe("2026-12-07T00:00:00.000Z");
-    const envNomad = EnvironmentId.make("env-nomad");
-    const envAtlas = EnvironmentId.make("env-atlas");
-    const envExt = EnvironmentId.make("env-ext");
-    const placementLayer = layer.pipe(
-      Layer.provide(
-        Layer.merge(
-          Layer.succeed(HostProcess.Environment, { CANICODE_FLEETIX_PLACEMENT: "1" }),
-          Layer.succeed(ProcessRunner.ProcessRunner, {
-            run: () => Effect.succeed(output(snapshot)),
-          }),
+it.effect(
+  "PeerForwarding.links attaches advisory Fleetix placement and skips read-only links for recommendation",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-12-07T00:00:00.000Z");
+      const envNomad = EnvironmentId.make("env-nomad");
+      const envAtlas = EnvironmentId.make("env-atlas");
+      const envExt = EnvironmentId.make("env-ext");
+      const placementLayer = layer.pipe(
+        Layer.provide(
+          Layer.merge(
+            Layer.succeed(HostProcess.Environment, { CANICODE_FLEETIX_PLACEMENT: "1" }),
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () => Effect.succeed(output(snapshot)),
+            }),
+          ),
         ),
-      ),
-      Layer.provide(Sqlite.layerMemory),
-    );
-    const forwarding = yield* PeerForwarding.PeerForwarding.pipe(
-      Effect.provide(
-        PeerForwarding.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              placementLayer,
-              Layer.mock(PeerMcpClient.PeerMcpClient)({}),
-              Layer.mock(Digest.Digest)({}),
-              Layer.mock(ThreadManagement.ThreadManagementService)({
-                getThreadShell: () =>
-                  Effect.succeed({
-                    deletedAt: null,
-                    linkOrigin: null,
-                    runtimeMode: "full-access",
-                  } as never),
-              }),
-              Layer.mock(PeerLinks.PeerLinks)({
-                enabled: Effect.succeed(true),
-                list: Effect.succeed([
-                  {
-                    environmentId: envAtlas,
-                    label: "Atlas",
-                    urls: ["https://c2-atlas-can.lan.test"],
-                    status: "reachable",
-                    access: "full-access",
-                    linkedAt: now,
-                    expiresAt: now,
-                    lastReachedAt: now,
-                    lastError: null,
-                  },
-                  {
-                    environmentId: envNomad,
-                    label: "Nomad (read-only)",
-                    urls: ["https://c2-nomad-can.vpn.test"],
-                    status: "reachable",
-                    access: "read-only",
-                    linkedAt: now,
-                    expiresAt: now,
-                    lastReachedAt: now,
-                    lastError: null,
-                  },
-                  {
-                    environmentId: envExt,
-                    label: "VPS",
-                    urls: ["https://vps.example.test"],
-                    status: "reachable",
-                    access: "full-access",
-                    linkedAt: now,
-                    expiresAt: now,
-                    lastReachedAt: now,
-                    lastError: null,
-                  },
-                ]),
-              }),
+        Layer.provide(Sqlite.layerMemory),
+      );
+      const forwarding = yield* PeerForwarding.PeerForwarding.pipe(
+        Effect.provide(
+          PeerForwarding.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                placementLayer,
+                Layer.mock(PeerMcpClient.PeerMcpClient)({}),
+                Layer.mock(Digest.Digest)({}),
+                Layer.mock(ThreadManagement.ThreadManagementService)({
+                  getThreadShell: () =>
+                    Effect.succeed({
+                      deletedAt: null,
+                      linkOrigin: null,
+                      runtimeMode: "full-access",
+                    } as never),
+                }),
+                Layer.mock(PeerLinks.PeerLinks)({
+                  enabled: Effect.succeed(true),
+                  list: Effect.succeed([
+                    {
+                      environmentId: envAtlas,
+                      label: "Atlas",
+                      urls: ["https://c2-atlas-can.lan.test"],
+                      status: "reachable",
+                      access: "full-access",
+                      linkedAt: now,
+                      expiresAt: now,
+                      lastReachedAt: now,
+                      lastError: null,
+                    },
+                    {
+                      environmentId: envNomad,
+                      label: "Nomad (read-only)",
+                      urls: ["https://c2-nomad-can.vpn.test"],
+                      status: "reachable",
+                      access: "read-only",
+                      linkedAt: now,
+                      expiresAt: now,
+                      lastReachedAt: now,
+                      lastError: null,
+                    },
+                    {
+                      environmentId: envExt,
+                      label: "VPS",
+                      urls: ["https://vps.example.test"],
+                      status: "reachable",
+                      access: "full-access",
+                      linkedAt: now,
+                      expiresAt: now,
+                      lastReachedAt: now,
+                      lastError: null,
+                    },
+                  ]),
+                }),
+              ),
             ),
           ),
         ),
-      ),
-    );
-    const result = yield* forwarding.links({
-      environmentId: EnvironmentId.make("env-local"),
-      requestNamespace: "ns",
-      thread: {
-        threadId: ThreadId.make("thread:1"),
-        providerSessionId: "session:1",
-        providerInstanceId: ProviderInstanceId.make("codex"),
-      },
-      client: undefined,
-      capabilities: new Set(["orchestration"]),
-      issuedAt: 1,
-    });
-    expect(result.recommendedEnvironmentId).toBe(envAtlas);
-    expect(result.links.find((l) => l.environmentId === envNomad)?.placement).toEqual({
-      host: "nomad",
-      state: "free",
-      remainingHeadroomBytes: 10,
-      recommended: false,
-    });
-    expect(result.links.find((l) => l.environmentId === envAtlas)?.placement).toEqual({
-      host: "atlas",
-      state: "free",
-      remainingHeadroomBytes: 10,
-      recommended: false,
-    });
-    expect(result.links.find((l) => l.environmentId === envExt)?.placement).toBeUndefined();
-  }),
+      );
+      const result = yield* forwarding.links({
+        environmentId: EnvironmentId.make("env-local"),
+        requestNamespace: "ns",
+        thread: {
+          threadId: ThreadId.make("thread:1"),
+          providerSessionId: "session:1",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      });
+      expect(result.recommendedEnvironmentId).toBe(envAtlas);
+      expect(result.links.find((l) => l.environmentId === envNomad)?.placement).toEqual({
+        host: "nomad",
+        state: "free",
+        remainingHeadroomBytes: 10,
+        recommended: false,
+      });
+      expect(result.links.find((l) => l.environmentId === envAtlas)?.placement).toEqual({
+        host: "atlas",
+        state: "free",
+        remainingHeadroomBytes: 10,
+        recommended: false,
+      });
+      expect(result.links.find((l) => l.environmentId === envExt)?.placement).toBeUndefined();
+    }),
 );

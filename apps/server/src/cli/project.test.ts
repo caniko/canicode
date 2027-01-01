@@ -741,83 +741,87 @@ it.effect("times out only the unanswered mutation and does not send later import
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
 );
 
-it.effect("treats invalid 200 mutate bodies as unconfirmed and snapshot timeouts as read-only", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
-    const entries = ["bad-body", "not-sent"].map((title) => ({
-      title,
-      workspaceRoot: NodePath.join(workspaceRoot, title),
-    }));
-    for (const entry of entries) yield* fs.makeDirectory(entry.workspaceRoot);
-    yield* persistServerRuntimeState({
-      path: NodePath.join(baseDir, "userdata", "server.json"),
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: 3_773,
-      }),
-    });
-
-    let mutateCalls = 0;
-    const malformedFetch: typeof globalThis.fetch = async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).pathname === "/api/projects")
-        return Response.json({ updatedAt: project.updatedAt, projects: [] });
-      mutateCalls++;
-      return Response.json({});
-    };
-    const malformedError = yield* runCli(
-      ["project", "import", "--base-dir", baseDir, "--file", "-"],
-      JSON.stringify(entries),
-    ).pipe(Effect.provideService(FetchHttpClient.Fetch, malformedFetch), Effect.flip);
-    assert.match(malformedError.message, /failed for 2 project/);
-    assert.equal(mutateCalls, 1);
-    const malformedSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
-    assert.include(malformedSummary.results[0].error, "the change may or may not have been made");
-    assert.include(malformedSummary.results[1].error, "Not attempted");
-
-    const snapshotStarted = yield* Queue.unbounded<void>();
-    const stalledSnapshotFetch: typeof globalThis.fetch = (_input, init) => {
-      Queue.offerUnsafe(snapshotStarted, undefined);
-      return new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+it.effect(
+  "treats invalid 200 mutate bodies as unconfirmed and snapshot timeouts as read-only",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+      const entries = ["bad-body", "not-sent"].map((title) => ({
+        title,
+        workspaceRoot: NodePath.join(workspaceRoot, title),
+      }));
+      for (const entry of entries) yield* fs.makeDirectory(entry.workspaceRoot);
+      yield* persistServerRuntimeState({
+        path: NodePath.join(baseDir, "userdata", "server.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
       });
-    };
-    const snapshotRun = yield* runCli(
-      ["project", "import", "--base-dir", baseDir, "--file", "-"],
-      JSON.stringify(entries),
-    ).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, stalledSnapshotFetch),
-      Effect.flip,
-      Effect.forkChild,
-    );
-    yield* Queue.take(snapshotStarted);
-    yield* TestClock.adjust("30 seconds");
-    assert.match((yield* Fiber.join(snapshotRun)).message, /failed for 2 project/);
-    const snapshotSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
-    assert.include(snapshotSummary.results[0].error, "no projects were modified");
-    assert.notInclude(snapshotSummary.results[0].error, "may or may not have been made");
 
-    const spaceChildRoot = NodePath.join(workspaceRoot, "space-child-project");
-    yield* fs.makeDirectory(NodePath.join(spaceChildRoot, "   ", ".git"), { recursive: true });
-    let spaceMutateCalls = 0;
-    const spaceFetch: typeof globalThis.fetch = async (input, init) => {
-      const request = new Request(input, init);
-      if (new URL(request.url).pathname === "/api/projects")
-        return Response.json({ updatedAt: project.updatedAt, projects: [] });
-      spaceMutateCalls++;
-      return Response.json(project);
-    };
-    const spaceError = yield* runCli([
-      "project",
-      "add",
-      "--base-dir",
-      baseDir,
-      spaceChildRoot,
-    ]).pipe(Effect.provideService(FetchHttpClient.Fetch, spaceFetch), Effect.flip);
-    assert.equal(spaceMutateCalls, 0);
-    assert.notInclude(spaceError.message, "may or may not have been made");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer))),
+      let mutateCalls = 0;
+      const malformedFetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (new URL(request.url).pathname === "/api/projects")
+          return Response.json({ updatedAt: project.updatedAt, projects: [] });
+        mutateCalls++;
+        return Response.json({});
+      };
+      const malformedError = yield* runCli(
+        ["project", "import", "--base-dir", baseDir, "--file", "-"],
+        JSON.stringify(entries),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, malformedFetch), Effect.flip);
+      assert.match(malformedError.message, /failed for 2 project/);
+      assert.equal(mutateCalls, 1);
+      const malformedSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+      assert.include(malformedSummary.results[0].error, "the change may or may not have been made");
+      assert.include(malformedSummary.results[1].error, "Not attempted");
+
+      const snapshotStarted = yield* Queue.unbounded<void>();
+      const stalledSnapshotFetch: typeof globalThis.fetch = (_input, init) => {
+        Queue.offerUnsafe(snapshotStarted, undefined);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        });
+      };
+      const snapshotRun = yield* runCli(
+        ["project", "import", "--base-dir", baseDir, "--file", "-"],
+        JSON.stringify(entries),
+      ).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, stalledSnapshotFetch),
+        Effect.flip,
+        Effect.forkChild,
+      );
+      yield* Queue.take(snapshotStarted);
+      yield* TestClock.adjust("30 seconds");
+      assert.match((yield* Fiber.join(snapshotRun)).message, /failed for 2 project/);
+      const snapshotSummary = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
+      assert.include(snapshotSummary.results[0].error, "no projects were modified");
+      assert.notInclude(snapshotSummary.results[0].error, "may or may not have been made");
+
+      const spaceChildRoot = NodePath.join(workspaceRoot, "space-child-project");
+      yield* fs.makeDirectory(NodePath.join(spaceChildRoot, "   ", ".git"), { recursive: true });
+      let spaceMutateCalls = 0;
+      const spaceFetch: typeof globalThis.fetch = async (input, init) => {
+        const request = new Request(input, init);
+        if (new URL(request.url).pathname === "/api/projects")
+          return Response.json({ updatedAt: project.updatedAt, projects: [] });
+        spaceMutateCalls++;
+        return Response.json(project);
+      };
+      const spaceError = yield* runCli([
+        "project",
+        "add",
+        "--base-dir",
+        baseDir,
+        spaceChildRoot,
+      ]).pipe(Effect.provideService(FetchHttpClient.Fetch, spaceFetch), Effect.flip);
+      assert.equal(spaceMutateCalls, 0);
+      assert.notInclude(spaceError.message, "may or may not have been made");
+    }).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestConsole.layer)),
+    ),
 );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(

@@ -62,6 +62,35 @@ pub struct AssembledBaseRef {
     pub commit_sha: String,
 }
 
+pub(super) async fn validate_bound_repositories<'a>(
+    run_id: &str,
+    thread_id: &str,
+    bindings: &'a [RepositoryBinding],
+) -> anyhow::Result<BTreeMap<&'a str, &'a RepositoryBinding>> {
+    for repo in bindings {
+        let id = &repo.repo_id;
+        let root = Path::new(&repo.workspace_root);
+        ensure!(root.canonicalize()? == root, "repository path changed: {id}");
+        let metadata = root.join(".git").symlink_metadata()?;
+        if metadata.is_file() {
+            // Verify against the main checkout: a listed worktree can carry another's gitfile.
+            let list = ExecutionGit::new(root)
+                .run(["worktree", "list", "--porcelain", "-z"])
+                .await?;
+            let main = list
+                .strip_prefix("worktree ")
+                .and_then(|list| list.split_once('\0'))
+                .context("missing main checkout")?
+                .0;
+            crate::terminal::verify_registered_worktree(Path::new(main), root)
+                .with_context(|| format!("unregistered repository: {id}"))?;
+        } else {
+            ensure!(metadata.is_dir(), "invalid Git directory: {id}");
+        }
+    }
+    worktree_manager::validate_bindings(run_id, thread_id, bindings).await
+}
+
 /// Roots are pinned at run start. A predecessor may have candidates in only a
 /// subset of these repositories; never substitute a live branch for a missing root.
 pub async fn assemble_multi_repo_base_refs(
@@ -71,7 +100,7 @@ pub async fn assemble_multi_repo_base_refs(
     root_shas: &BTreeMap<String, String>,
     predecessor_shas: &BTreeMap<String, Vec<String>>,
 ) -> anyhow::Result<BTreeMap<String, AssembledBaseRef>> {
-    let repos = worktree_manager::validate_bindings(run_id, thread_id, repo_bindings).await?;
+    let repos = validate_bound_repositories(run_id, thread_id, repo_bindings).await?;
     for id in predecessor_shas.keys() {
         ensure!(
             repos.get(id.as_str()).is_some_and(|r| r.access == RepoAccessMode::ReadWrite),

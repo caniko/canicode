@@ -255,7 +255,9 @@ describe("hosted thread links", () => {
     expect(relabelThreadLinks("t3code://threads/there/t1", local, () => undefined)).toBe(
       "Thread on another machine",
     );
-    expect(threadLinkRefs("Open t3code://threads/there/t%3A1", local)).toEqual([ref("there", "t:1")]);
+    expect(threadLinkRefs("Open t3code://threads/there/t%3A1", local)).toEqual([
+      ref("there", "t:1"),
+    ]);
     expect(threadLinkRefs("t3code://threads/local/task.foo", local)).toEqual([
       ref("local", "task.foo"),
     ]);

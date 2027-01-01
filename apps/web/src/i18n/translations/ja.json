@@ -9141,6 +9141,10 @@
   "27462e1470f4846e": "音声入力を準備しています",
   "3711f35d0ee40449": "添付したコンテキストをまだこのメッセージに取り込んでいます。",
   "1d6c2422201ab3f4": "チップが確定したら、もう一度送信してください。",
+  "0be828336ddc6835": "マルチスレッドプランをプレビュー",
+  "93ee3ce822b1881b": "The plan exceeds 512 KiB. Shorten it and try again.",
+  "85f2a8e69c1b1901": "Could not read the file as UTF-8.",
+  "d1a544b5c08bbcdd": "このファイルは空です。",
   "62a79f2a27bb1017": [["titles"], " に返信中"],
   "4735b9b3b4d00deb": "返信先",
   "10f20fe7ed18a8e2": "返信をキャンセル",
@@ -9181,7 +9185,6 @@
   "94722bcbd8fb621e": "メッセージを送信するには設定でプロバイダーを有効にしてください",
   "aa043d5d3cbc027c": "提案されたプロンプトを使用",
   "1729510a38d64340": "リアルタイム文字起こし",
-  "2b7e0e1460cc841d": "Parse multi-thread plan-graph",
   "f8f53a7be3e36bb7": [
     {
       "i": 1,
@@ -11958,9 +11961,7 @@
   "9be2bafad90ce3a1": "Retry loading snapshots",
   "7d4826815d8303ce": "Could not delete the snapshot.",
   "2f94d2fde196f85e": "Some snapshots are unavailable.",
-  "93ee3ce822b1881b": "The plan exceeds 512 KiB. Shorten it and try again.",
   "e4ed8daa2f0306b1": "Choose one .md or .txt file.",
-  "85f2a8e69c1b1901": "Could not read the file as UTF-8.",
   "6e23fb975a38da26": "Target",
   "d214ea6f26024cf5": "Handoff",
   "8e862000d5621695": "Ceiling",

@@ -14,11 +14,7 @@ resolver = "3"
 #   crates/canicode-tools
 #   crates/canicode-upstream-watch
 #   crates/canicode-evals
-members = [
-  "crates/*",
-  "native/canicode-native",
-  "apps/desktop/src-tauri",
-]
+members = ["crates/*", "native/canicode-native", "apps/desktop/src-tauri"]
 exclude = ["native/resource-monitor", "vendor"]
 
 [workspace.package]
@@ -57,7 +53,12 @@ futures-util = "0.3"
 getrandom = "0.4"
 gix = { version = "0.85", default-features = false, features = ["status", "sha1", "sha256"] }
 globset = "0.4"
-gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = [
+  "gpui-pre",
+  "component",
+  "assets",
+  "syntect",
+] }
 hex = "0.4"
 hmac = "0.12"
 http = "1"
@@ -76,7 +77,11 @@ portable-pty = "0.9"
 rand = "0.8"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = [
+  "rustls-tls",
+  "json",
+  "stream",
+] }
 rusqlite = { version = "0.39", features = ["bundled", "backup"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-pemfile = "2"

@@ -79,17 +79,19 @@ const make = Effect.gen(function* () {
   ) {
     const saveError = (cause: unknown) => new RunEvidenceStoreError({ operation: "save", cause });
     const canonicalStage = yield* fs.realPath(stageDir).pipe(Effect.mapError(saveError));
-    return yield* Effect.forEach(Array.from({ length: count }, (_, index) => index), (index) =>
-      Effect.gen(function* () {
-        const file = yield* openMediaFile(path.join(canonicalStage, String(index))).pipe(
-          Effect.mapError(saveError),
-        );
-        if (file === null) return yield* saveError("Invalid snapshot file");
-        return {
-          device: file.info.dev.toString(),
-          inode: file.info.ino.toString(),
-        };
-      }).pipe(Effect.scoped),
+    return yield* Effect.forEach(
+      Array.from({ length: count }, (_, index) => index),
+      (index) =>
+        Effect.gen(function* () {
+          const file = yield* openMediaFile(path.join(canonicalStage, String(index))).pipe(
+            Effect.mapError(saveError),
+          );
+          if (file === null) return yield* saveError("Invalid snapshot file");
+          return {
+            device: file.info.dev.toString(),
+            inode: file.info.ino.toString(),
+          };
+        }).pipe(Effect.scoped),
     );
   });
   const addAssetUrls = Effect.fn("RunEvidenceStore.addAssetUrls")(function* (

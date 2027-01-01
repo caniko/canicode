@@ -474,9 +474,9 @@ it("keeps a busy failed thread in the dialog while retrying the idle one", async
   await page.getByRole("button", { name: /^Retry failed/ }).click();
   await expect.element(page.getByRole("dialog")).toBeVisible();
   await expect.element(alert.getByText("Moved 1 of 2 threads")).toBeVisible();
-  await expect.element(alert.getByRole("listitem")).toHaveTextContent(
-    `Busy change: ${migrationError}`,
-  );
+  await expect
+    .element(alert.getByRole("listitem"))
+    .toHaveTextContent(`Busy change: ${migrationError}`);
   expect(useThreadSelectionStore.getState().selectedThreadKeys).toEqual(new Set([keys[1]]));
   expect(fixture.move.mock.calls.slice(2).map(([call]) => call.input.threadId)).toEqual([idle.id]);
 
@@ -552,9 +552,9 @@ it("clears a locally skipped thread on retry after another client moves it", asy
   await page.getByRole("option", { name: /checkouts\/canopy/ }).dblClick();
 
   const alert = page.getByRole("alert");
-  await expect.element(alert.getByRole("listitem")).toHaveTextContent(
-    "Busy change: Finish or stop the thread's current work before moving it.",
-  );
+  await expect
+    .element(alert.getByRole("listitem"))
+    .toHaveTextContent("Busy change: Finish or stop the thread's current work before moving it.");
   await act(() => data.moved(busy));
   await page.getByRole("button", { name: "Retry failed (1)" }).click();
 

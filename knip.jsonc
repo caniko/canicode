@@ -79,9 +79,11 @@
     },
     "apps/web": {
       // Worktree setup runs warm-dep-cache directly. The boot verifier can be run
-      // against a built web app, and evidence fixtures run under Node.
+      // against a built web app, evidence fixtures run under Node, and Tauri
+      // includes the draft exporter verbatim.
       "entry": [
         "src/epubPreviewMain.tsx!",
+        "src/platform/tauriDraftExport.ts!",
         "public/preview-player.js!",
         "public/sw.js!",
         "scripts/verify-built-boot.ts",
@@ -101,9 +103,10 @@
       "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
     },
     "apps/mobile": {
-      // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
+      // Expo loads plugins, native modules and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
         "index.ts!",
+        "modules/t3-android-share/src/index.ts!",
         "fingerprint.config.js",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",

@@ -476,7 +476,24 @@ impl Fixture {
     async fn start(&self, service: &ExecutionRunsService) -> ExecutionRun {
         let plan = self.prepared();
         let pid = plan.compiled.project_id.clone();
-        ExecutionPlansRepository::new(service.repository().storage().clone())
+        let storage = service.repository().storage();
+        let workspace = self.runtime.root.join("app");
+        let tracked = json!([{ "name": "lib", "path": self.runtime.root.join("lib") }]).to_string();
+        let project_id = pid.clone();
+        storage
+            .write(move |conn| -> Result<_, canicode_server::storage::StorageError> {
+                conn.execute(
+                    "INSERT INTO projection_projects
+                        (project_id, title, workspace_root, scripts_json, created_at, updated_at, tracked_folders_json)
+                     VALUES (?1, 'App', ?2, '[]', '2026-01-01', '2026-01-01', ?3)
+                     ON CONFLICT(project_id) DO NOTHING",
+                    [project_id.as_str(), workspace.to_str().unwrap(), &tracked],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        ExecutionPlansRepository::new(storage.clone())
             .insert_prepared_idempotent(pid.clone(), "prepare".into(), "hash".into(), 0, plan)
             .await
             .unwrap();

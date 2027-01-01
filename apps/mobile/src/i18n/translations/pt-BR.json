@@ -366,6 +366,7 @@
     ["code"],
     ". Aprove só se esse código corresponder."
   ],
+  "f2948bbb0221fafa": "Falha ao enviar a decisão de redefinição.",
   "e7a37653f2b87ef6": "Não foi possível desligar o dispositivo",
   "dcf0f00c5d2ac4a2": "Dispositivos",
   "18457433acb0b0d5": ["Tentar ", ["host"], " novamente"],

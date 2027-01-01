@@ -373,6 +373,7 @@
     ["code"],
     ". N’approuvez que si ce code correspond."
   ],
+  "f2948bbb0221fafa": "Échec de l’envoi de la décision de réinitialisation.",
   "e7a37653f2b87ef6": "Impossible d’éteindre l’appareil",
   "dcf0f00c5d2ac4a2": "Appareils",
   "18457433acb0b0d5": ["Réessayer ", ["host"]],

@@ -366,6 +366,7 @@
     ["code"],
     ". Apruébalo solo si ese código coincide."
   ],
+  "f2948bbb0221fafa": "No se pudo enviar la decisión de restablecimiento.",
   "e7a37653f2b87ef6": "No se pudo apagar el dispositivo",
   "dcf0f00c5d2ac4a2": "Dispositivos",
   "18457433acb0b0d5": ["Reintentar ", ["host"]],

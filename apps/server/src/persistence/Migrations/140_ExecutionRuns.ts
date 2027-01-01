@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-export const createExecutionRuns = Effect.gen(function* () {
+const createExecutionRuns = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   // Nodes and events identify their owner by run_id alone.
   yield* sql`

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Ref from "effect/Ref";
 import * as Runtime from "effect/Runtime";
@@ -17,6 +18,7 @@ import {
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
+import * as ServerActivity from "../background/ServerActivity.ts";
 
 import {
   classifyMigrationHistory,
@@ -382,6 +384,31 @@ const seedOperator = Effect.gen(function* () {
 });
 
 describe("Canicode compatibility", () => {
+  it.effect("upgrades and reopens a socket-activated database without dropping idle indexes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedOperator;
+      const activity = yield* ServerActivity.make;
+      yield* Effect.scoped(
+        Layer.build(ServerActivity.layerDurableWork).pipe(
+          Effect.provideService(ServerActivity.ServerActivity, activity),
+        ),
+      );
+      const indexes = sql`SELECT name, sql FROM sqlite_schema WHERE name IN (
+        'scheduled_tasks_busy_idx', 'orchestration_v2_projection_threads_pending_handoff_idx',
+        'orchestration_v2_projection_provider_threads_invalid_json_idx'
+      ) ORDER BY name`;
+      const before = yield* indexes;
+      assert.lengthOf(before, 3);
+      assert.deepStrictEqual(yield* runMigrations(), migrationsAfter(138));
+      assert.deepStrictEqual(yield* runMigrations(), []);
+      assert.deepStrictEqual(yield* indexes, before);
+      yield* sql`DROP INDEX scheduled_tasks_busy_idx`;
+      yield* sql`CREATE INDEX scheduled_tasks_busy_idx ON scheduled_tasks(task_id) WHERE enabled = 1`;
+      yield* assertRejected("rejected_conflict");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect.each(
     ["ComposerDrafts", "OperatorRequestAndShellIndex"].flatMap((branch) =>
       [138, 139, 140, 141].map((id) => ({ branch, id })),

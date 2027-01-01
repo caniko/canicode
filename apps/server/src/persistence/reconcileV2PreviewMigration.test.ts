@@ -118,6 +118,9 @@ describe("V2 preview upgrade", () => {
         [137, "Autopilot"],
         [138, "ComposerDrafts"],
         [139, "ExecutionPlans"],
+        [140, "ExecutionRuns"],
+        [141, "android_share_wait_queue"],
+        [142, "CanicodeCompatibility"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

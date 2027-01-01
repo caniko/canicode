@@ -115,6 +115,16 @@ const search = "orchestration_v2_message_search";
 const shell = "orchestration_v2_projection_threads_active_shell_idx";
 const operatorIndex = "orchestration_v2_projection_turn_items_operator_request_idx";
 
+// Socket activation creates these partial indexes outside the migration ledger. Each can
+// be absent after an interrupted startup. Only exclude its exact stored DDL from the base.
+const runtimeIndexes: Record<string, string> = {
+  scheduled_tasks_busy_idx: "781d224da24239813a2b69a3262b143fa4403deee4d0d6971c4bcad1996448ae",
+  orchestration_v2_projection_threads_pending_handoff_idx:
+    "26beddb4826558ff3d161a21d892d406279ce4f553ed530e89a2b14d309c0377",
+  orchestration_v2_projection_provider_threads_invalid_json_idx:
+    "2ad95ffba6bbdbc32838ee2de90b2e2133a3405c412d38bca8f822b283df86c0",
+};
+
 // Each digest is the corresponding fresh migration's objects in sqlite_schema.name order.
 // The two operator indexes come from 1b8f8571's 138, not the composer branch.
 const groups = {
@@ -222,6 +232,16 @@ export function migrationSchemaProblem(
   objects.delete("effect_sql_migrations");
   if (latestId === 0 && objects.size > 0) {
     return reject("rejected_conflict", "Existing schema without migration history.");
+  }
+  if (latestId >= 138) {
+    for (const row of schema) {
+      const name = row.name.toLowerCase();
+      if (!Object.hasOwn(runtimeIndexes, name)) continue;
+      if (row.name !== name || migrationSchemaFingerprint([row]) !== runtimeIndexes[name]) {
+        return reject("rejected_conflict", `Conflicting runtime index ${name}.`);
+      }
+      objects.delete(name);
+    }
   }
   const complete = latestId >= 142;
   const hasSearch = schema.some(({ name }) => name.startsWith(search));

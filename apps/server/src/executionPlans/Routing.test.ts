@@ -177,16 +177,13 @@ function fixture(
   return {
     layer: Layer.merge(
       layer,
-      Layer.succeed(
-        HostProcess.Environment,
-        {
-          ...(input.active && { CANICODE_POLICY_PACK: "/private/pack" }),
-          ...(input.managedReviews && {
-            CANICODE_OMP_READ_ONLY_EFFORTS: "high,xhigh",
-            CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS: "low,medium,high,xhigh",
-          }),
-        },
-      ),
+      Layer.succeed(HostProcess.Environment, {
+        ...(input.active && { CANICODE_POLICY_PACK: "/private/pack" }),
+        ...(input.managedReviews && {
+          CANICODE_OMP_READ_ONLY_EFFORTS: "high,xhigh",
+          CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS: "low,medium,high,xhigh",
+        }),
+      }),
     ),
     evaluatePolicy,
     invokeCore,
@@ -203,7 +200,10 @@ describe("ExecutionPlanRouting", () => {
       [neon, ["high", "xhigh"]],
       ["unbound", []],
     ] as const;
-    const instance = provider("ohmypi", grants.map(([id]) => model(id, "thinking", all)));
+    const instance = provider(
+      "ohmypi",
+      grants.map(([id]) => model(id, "thinking", all)),
+    );
     const scoped = {
       ...profile,
       model: astra,
