@@ -5,6 +5,9 @@ import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 
 export const quoteRemoteArg = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
+export const SSH_AVD_MANAGER_MISSING =
+  "Android virtual device inventory is incomplete. Check Android SDK Command-line Tools (avdmanager).";
+
 export const remoteDeviceEnvironment = `export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 if [ -z "$ANDROID_HOME" ]; then
   if [ -n "$ANDROID_SDK_ROOT" ]; then export ANDROID_HOME="$ANDROID_SDK_ROOT";
@@ -138,27 +141,75 @@ async function install(name, version, entry) {
 }
 (async () => {
   const ios = process.platform === 'darwin' && run('xcrun', ['simctl', 'help']).status === 0;
-  // The SSH shell setup chose ANDROID_HOME, so later commands use the SDK accepted here.
-  const sdk = process.env.ANDROID_HOME;
-  const executable = (relative) => {
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(path.isAbsolute);
+  const executable = file => {
     try {
-      const file = path.join(sdk, relative);
       fs.accessSync(file, fs.constants.X_OK);
       return fs.statSync(file).isFile();
-    } catch {
-      return false;
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) return false;
+      throw error;
     }
   };
-  const androidReason = !sdk ? 'Android SDK was not found. Install it with Android Studio or set ANDROID_HOME on the SSH host.'
-    : !executable('platform-tools/adb') ? 'Android SDK Platform-Tools are missing from ' + sdk + '. Install them in Android Studio SDK Manager.'
-    : !executable('emulator/emulator') ? 'Android Emulator is missing from ' + sdk + '. Install it in Android Studio SDK Manager.'
-    : !executable('cmdline-tools/latest/bin/avdmanager') ? 'Android SDK Command-line Tools (latest) are missing from ' + sdk + '. Install them in Android Studio SDK Manager.'
-    : run(path.join(sdk, 'platform-tools', 'adb'), ['version']).status !== 0 ? 'adb in ' + sdk + ' failed to run. Reinstall Android SDK Platform-Tools.'
+  const onPath = name => {
+    for (const dir of dirs) {
+      const file = path.join(dir, name);
+      if (executable(file)) return file;
+    }
+  };
+  // Match DeviceHubOperations.listAvdProfiles without executing a profile tool
+  // or adding an SDK's command-line tools to the SSH command search path.
+  function* sdkRoots() {
+    yield process.env.ANDROID_SDK_ROOT;
+    yield process.env.ANDROID_HOME;
+    for (const [name, subdir] of [['adb', 'platform-tools'], ['emulator', 'emulator']]) {
+      const file = onPath(name);
+      if (!file) continue;
+      for (const bin of [file, fs.realpathSync(file)]) {
+        const dir = path.dirname(bin);
+        if (path.basename(dir) === subdir) yield path.dirname(dir);
+      }
+    }
+  }
+  function hasAvdManager() {
+    if (onPath('avdmanager')) return true;
+    const seen = new Set();
+    for (const root of sdkRoots()) {
+      if (!root || !path.isAbsolute(root) || seen.has(root)) continue;
+      seen.add(root);
+      const tools = path.join(root, 'cmdline-tools');
+      if (executable(path.join(tools, 'latest', 'bin', 'avdmanager'))) return true;
+      if (fs.existsSync(tools)) {
+        for (const version of fs.readdirSync(tools).sort()) {
+          if (!/^\d+(?:\.\d+)*$/.test(version)) continue;
+          if (executable(path.join(tools, version, 'bin', 'avdmanager'))) return true;
+        }
+      }
+      if (executable(path.join(root, 'tools', 'bin', 'avdmanager'))) return true;
+    }
+    return false;
+  }
+  // The SSH shell prepends the chosen SDK, but a default SDK can be empty.
+  const sdk = process.env.ANDROID_HOME;
+  const sdkAdb = sdk && path.isAbsolute(sdk) && path.join(sdk, 'platform-tools', 'adb');
+  const adb = sdkAdb && executable(sdkAdb) ? sdkAdb : onPath('adb');
+  const androidReason = !adb ? 'Android SDK Platform-Tools are missing. Install them or set ANDROID_HOME on the SSH host.'
+    : run(adb, ['version']).status !== 0 ? 'adb failed to run. Reinstall Android SDK Platform-Tools.'
     : null;
   const android = androidReason === null;
+  let reason = androidReason;
+  if (android) {
+    // An unreadable tools directory also leaves profiles unknown, not adb unavailable.
+    let profilesAvailable = false;
+    try { profilesAvailable = hasAvdManager(); }
+    catch (error) {
+      if (!['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error;
+    }
+    reason = profilesAvailable ? undefined : ${JSON.stringify(SSH_AVD_MANAGER_MISSING)};
+  }
   const platforms = [
     { platform: 'ios', available: ios, ...(!ios ? { reason: 'iOS needs macOS with Xcode and working xcrun simctl.' } : {}) },
-    { platform: 'android', available: android, ...(!android ? { reason: androidReason } : {}) },
+    { platform: 'android', available: android, reason },
   ];
   if (mode === 'probe') {
     const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);

@@ -89,6 +89,7 @@ import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as SshDeviceHost from "./SshDeviceHost.ts";
+import { SSH_AVD_MANAGER_MISSING } from "./sshDeviceScript.ts";
 import * as SimlockDeviceHost from "./SimlockDeviceHost.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Exit from "effect/Exit";
@@ -1338,6 +1339,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         reason: availability.reason ?? "Platform toolchain missing.",
       });
     }
+    return availability;
   });
 
   const startDevice = Effect.fn("DeviceService.startDevice")(function* (
@@ -1547,13 +1549,20 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
     });
 
-  const revisions = new Map<string, { fingerprint: string; revision: number }>();
+  type HostRevisions = { latest: number } & Partial<
+    Record<DevicePlatform, { fingerprint: string; changedAt: number }>
+  >;
+  const revisions = new Map<string, HostRevisions>();
   const snapshot = Effect.fn("DeviceService.mobileInventory")(function* (
     ready: DeviceAgentReadiness,
     hostId: string,
     platform: DevicePlatform,
+    profilesAvailable = true,
   ) {
-    const { routes, complete } = yield* discoverMobile(ready, hostId, platform, mobile);
+    const { routes, complete: discovered } = yield* discoverMobile(ready, hostId, platform, mobile);
+    // Discovery only runs avdmanager for stopped AVDs. An empty list cannot
+    // establish completeness if the SSH probe couldn't find it in the first place.
+    const complete = discovered && profilesAvailable;
     const { state } = yield* SynchronizedRef.get(stateRef);
     const occupied = new Set<string>();
     for (const { row } of routes) {
@@ -1581,15 +1590,23 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       devices,
       routes.map((route) => route.transportId),
     ]);
-    const inventoryKey = `${platform}:${hostId}`;
-    const previous = revisions.get(inventoryKey);
-    const revision =
-      previous?.fingerprint === fingerprint
-        ? previous.revision
-        : Math.max(yield* Clock.currentTimeMillis, (previous?.revision ?? 0) + 1);
-    revisions.set(inventoryKey, { fingerprint, revision });
+    // Wire revisions belong to the host, but an interleaved iOS selection must
+    // not invalidate an unchanged Android decision while it acquires a lease.
+    const now = yield* Clock.currentTimeMillis;
+    let host = revisions.get(hostId);
+    if (!host) {
+      host = { latest: 0 };
+      revisions.set(hostId, host);
+    }
+    const revision = Math.max(now, host.latest + 1);
+    host.latest = revision;
+    let version = host[platform];
+    if (version?.fingerprint !== fingerprint) {
+      version = { fingerprint, changedAt: revision };
+      host[platform] = version;
+    }
     const inventory: Inventory = { schema: 1, hostId, revision, complete, devices };
-    return { inventory, routes };
+    return { inventory, routes, changedAt: version.changedAt };
   });
 
   const retire = (binding: MobileBinding, lost: boolean) =>
@@ -1621,11 +1638,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const available = summary.platforms.filter((p) => p.available);
     const platform = requested ?? (available.length === 1 ? available[0]!.platform : undefined);
     if (!platform) return yield* mobileFailure("ambiguous_target");
-    yield* ensurePlatform(host, platform);
+    const availability = yield* ensurePlatform(host, platform);
     const ready = yield* agentReadinessIfSupported(hostId);
     if (!ready || hosts.get(hostId) !== host) return yield* mobileFailure("unauthorized");
     const owner = yield* mobileHostId(hostId, ready.run);
-    const first = yield* snapshot(ready, owner, platform);
+    const profilesAvailable = availability.reason !== SSH_AVD_MANAGER_MISSING;
+    const first = yield* snapshot(ready, owner, platform, profilesAvailable);
     const cliError = (error: unknown) =>
       isToolFailure(error) ? error : mobileFailure("unavailable");
     const meta = yield* Effect.tryPromise({
@@ -1686,7 +1704,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           const route = fresh.routes.find(({ row }) => row.id === meta.deviceId);
           if (fresh.inventory.devices.some((row) => row.resourceId === resourceId && row.busy))
             return yield* mobileFailure("device_busy");
-          if (!route || fresh.inventory.revision !== meta.revision)
+          if (!route || fresh.changedAt !== first.changedAt)
             return yield* mobileFailure("device_disconnected");
           const ids = new Set<string>();
           const otherPhones =

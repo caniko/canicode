@@ -113,6 +113,7 @@ const openSession = {
 const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
   state: Effect.succeed(state),
   list: Effect.succeed(state),
+  locateDevice: () => Effect.succeedSome(device),
   agentReadinessIfSupported: () => Effect.succeed(readiness),
   open: (input) =>
     Effect.succeed({
@@ -166,7 +167,7 @@ it.effect("registers the device tools and returns the screenshot as image conten
         Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities));
 
       const opened = yield* server
-        .callTool({ name: "device_open", arguments: { platform: "ios" } })
+        .callTool({ name: "device_open", arguments: { platform: "ios", deviceId: device.id } })
         .pipe(callWith(["device"]), Effect.provideService(McpSchema.McpServerClient, client));
       expect(opened.isError).toBe(false);
       const openedContent = opened.structuredContent as {
@@ -239,6 +240,7 @@ it.effect("registers the device tools and returns the screenshot as image conten
 it.effect("rejects unavailable agent access before booting or opening a device", () => {
   const layerUnavailable = Layer.mock(DeviceService.DeviceService)({
     list: Effect.succeed(state),
+    locateDevice: () => Effect.succeedSome(device),
     agentReadinessIfSupported: () =>
       Effect.fail(
         new DeviceHostUnavailableError({ hostId: "local", reason: "Agent access is disabled." }),
@@ -248,7 +250,7 @@ it.effect("rejects unavailable agent access before booting or opening a device",
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const result = yield* server
-      .callTool({ name: "device_open", arguments: { platform: "ios" } })
+      .callTool({ name: "device_open", arguments: { platform: "ios", deviceId: device.id } })
       .pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(["device"])),
         Effect.provideService(McpSchema.McpServerClient, client),
@@ -517,7 +519,11 @@ describe("device targeting across hosts", () => {
     run([], ({ opened, call }) =>
       Effect.gen(function* () {
         const result = yield* call("device_open", { deviceId: "MAC-UDID" });
-        const byLabel = yield* call("device_open", { platform: "ios", hostId: "MAC MINI" });
+        const byLabel = yield* call("device_open", {
+          platform: "ios",
+          hostId: "MAC MINI",
+          deviceId: "MAC-UDID",
+        });
         expect(byLabel.isError).toBe(false);
         expect(text(result)).not.toContain("No device");
         expect(result.isError).toBe(false);
