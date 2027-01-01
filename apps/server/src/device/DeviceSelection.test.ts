@@ -14,7 +14,6 @@ import {
   type DevicePlatform,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -27,12 +26,14 @@ import {
 } from "./AndroidShareReservation.ts";
 import { bindAgentDeviceLauncher, pruneAgentDeviceLaunchers } from "./AgentDeviceShim.ts";
 import {
+  inventoryRevisionScript,
   makeFragpipe,
   makeWithHosts,
   packagedFragpipe,
   type AgentDeviceLaunchers,
 } from "./DeviceService.ts";
 import { makeDeviceHubOperations, type MobileRoute } from "./DeviceHubOperations.ts";
+import { inventoryRevisionLayer } from "./InventoryRevision.testkit.ts";
 
 const binary = `/nix/store/${"a".repeat(32)}-fragpipe-1/bin/fragpipe`;
 const threadId = ThreadId.make("one");
@@ -46,23 +47,10 @@ const settings = {
   getSettings: Effect.succeed({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
 } as unknown as typeof ServerSettingsService.Service;
 
-const deviceHome = Context.Reference<string>("test/deviceHome", {
-  defaultValue: () => {
-    throw new Error("Missing scoped device home");
-  },
-});
-
 function run<A, E>(test: Effect.Effect<A, E, Effect.Services<ReturnType<typeof makeWithHosts>>>) {
   return test.pipe(
     Effect.provideService(ServerSettingsService, settings),
-    Effect.provide(NodeCrypto.layerDigest),
-    Effect.provideServiceEffect(
-      deviceHome,
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        return yield* fs.makeTempDirectoryScoped({ prefix: "mobile-inventory-" });
-      }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
-    ),
+    Effect.provide([NodeCrypto.layerDigest, inventoryRevisionLayer]),
     Effect.scoped,
     Effect.timeout(3000),
   );
@@ -248,13 +236,11 @@ function machine(id = "atlas", platform: DevicePlatform = "android") {
         const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
         if (command === "hostname") return ok(state.owner);
         if (command === "sh") return ok("");
-        if (command === "node" && args[0] === "--experimental-sqlite") {
-          const home = yield* deviceHome;
-          const result = NodeChildProcess.spawnSync(process.execPath, args, {
-            env: { HOME: home, USERPROFILE: home },
-            encoding: "utf8",
-          });
-          return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+        if (command === "node" && args[1] === inventoryRevisionScript) {
+          const { stdout } = yield* Effect.promise(() =>
+            NodeUtil.promisify(NodeChildProcess.execFile)(process.execPath, args),
+          );
+          return ok(stdout);
         }
         if (command === "node")
           return ok(`Name: ${state.avd}\nDevice: Pixel\nTag/ABI: default/x86_64\n`);
@@ -862,7 +848,7 @@ Based on: Android 15.0 Tag/ABI: default/x86_64'`;
     atlas.state.avd = managedAvd;
     const original = atlas.ready.run;
     atlas.ready.run = (command, args) =>
-      command !== atlas.ready.nodePath
+      command !== atlas.ready.nodePath || args[1] === inventoryRevisionScript
         ? original(command, args)
         : Effect.sync(() => {
             const result = NodeChildProcess.spawnSync(process.execPath, args, {

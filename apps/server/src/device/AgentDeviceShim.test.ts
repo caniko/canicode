@@ -29,6 +29,7 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import type { DeviceHost, DeviceHostAgentReady } from "./DeviceHost.ts";
 import { DeviceService, makeFragpipe, makeWithHosts } from "./DeviceService.ts";
+import { inventoryRevisionLayer } from "./InventoryRevision.testkit.ts";
 import { AndroidDebugFileOp, type AndroidDebugMarker } from "./AndroidDebugFileOp.ts";
 import { androidTransportGuard, transportPin } from "./AndroidTransportGuard.ts";
 import {
@@ -727,7 +728,7 @@ function smokeLayer(exitCode: SmokeExit) {
   return McpHttpServer.layerDeviceToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(liveThreadsLayer),
-    Layer.provide(Layer.effect(DeviceService, service)),
+    Layer.provide(Layer.effect(DeviceService, service).pipe(Layer.provide(inventoryRevisionLayer))),
     Layer.provide(
       Layer.mock(ServerSettingsService)({
         getSettings: Effect.succeed({

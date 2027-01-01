@@ -2,7 +2,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { deviceDeadline } from "./DeviceDeadline.ts";
-import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as ServerActivity from "../background/ServerActivity.ts";
 import {
@@ -233,17 +232,16 @@ const isDecision = Schema.is(DeviceSelectionMeta);
 const isToolFailure = Schema.is(DeviceToolUnavailableError);
 const inventoryFingerprint = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
-// Allocate on the device host, not in a server instance. All connection aliases,
-// platforms and server restarts share one atomic counter in the device user's home.
-const allocateRevision = String.raw`
-const path = require("node:path");
-const dir = path.join(require("node:os").homedir(), ".t3", "device");
-require("node:fs").mkdirSync(dir, { recursive: true, mode: 0o700 });
-const db = new (require("node:sqlite").DatabaseSync)(path.join(dir, "inventory.sqlite"));
-db.exec("PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL)");
-const row = db.prepare("INSERT INTO counter VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET revision=max(revision+1, excluded.revision) RETURNING revision").get(Number(process.argv[1]));
-db.close();
-console.log(row.revision);`;
+// Connect on the device host, including over SSH. Only the host authority may
+// advance the counter; a missing socket must never fall back to per-user state.
+export const InventoryRevisionSocket = Context.Reference<string>("device/InventoryRevisionSocket", {
+  defaultValue: () => "/var/run/canicode-inventory.sock",
+});
+
+export const inventoryRevisionScript = String.raw`
+const socket = require("node:net").connect(process.argv[1]);
+socket.setTimeout(3000, () => socket.destroy(new Error("Inventory authority timeout")));
+socket.pipe(process.stdout);`;
 
 interface MobileLease {
   readonly resourceId: string;
@@ -1564,19 +1562,25 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
     });
 
+  const revisionSocket = yield* InventoryRevisionSocket;
   const nextRevision = Effect.fn("DeviceService.nextRevision")(function* (
     ready: DeviceAgentReadiness,
     local: boolean,
   ) {
-    const now = yield* Clock.currentTimeMillis;
-    const args = ["--experimental-sqlite", "-e", allocateRevision, String(Math.max(1, now))];
+    const args = ["-e", inventoryRevisionScript, revisionSocket];
     // x86Sim is local but deliberately does not expose a host command runner.
     const result =
       local && mobile.runLocalNode
         ? yield* mobile.runLocalNode(args)
         : yield* ready.run(ready.nodePath, args, { timeoutMs: 5000 });
-    const revision = Number(result.stdout.trim());
-    if (result.code !== 0 || !Number.isSafeInteger(revision) || revision <= 0)
+    const value = result.stdout.trim();
+    const revision = Number(value);
+    if (
+      result.code !== 0 ||
+      !Number.isSafeInteger(revision) ||
+      revision < 2 ** 52 ||
+      String(revision) !== value
+    )
       return yield* mobileFailure("unavailable");
     return revision;
   });

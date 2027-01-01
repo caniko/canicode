@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { makeWithHosts } from "./DeviceService.ts";
+import { inventoryRevisionLayer } from "./InventoryRevision.testkit.ts";
 import * as SshDeviceHost from "./SshDeviceHost.ts";
 
 // Run the actual probe from SSH stdin. Only hub/daemon startup is simulated;
@@ -244,6 +245,7 @@ Tag/ABI: default/x86_64'`;
       expect(error).toMatchObject({ mobile: { code: "device_busy" } });
     }
   }).pipe(
+    Effect.provide(inventoryRevisionLayer),
     Effect.provideService(ServerSettingsService, {
       getSettings: Effect.succeed({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),
     } as unknown as typeof ServerSettingsService.Service),

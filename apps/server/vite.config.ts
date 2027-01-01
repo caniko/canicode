@@ -117,7 +117,11 @@ export default mergeConfig(
         : {
             ...(packExecutable
               ? { binMain: "src/binMain.ts" }
-              : { bin: "src/bin.ts", "claude-history-worker": "src/claude-history-worker.ts" }),
+              : {
+                  bin: "src/bin.ts",
+                  "claude-history-worker": "src/claude-history-worker.ts",
+                  "inventory-revision": "src/device/InventoryRevision.ts",
+                }),
             "jxlNormalize.worker": "src/assets/jxlNormalize.worker.ts",
           },
       outDir: packBootstrap ? "dist-exe" : packExecutable ? cliAssetDir : "dist",
