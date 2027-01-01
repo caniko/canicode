@@ -29,13 +29,11 @@ const DeviceToolFailure = Schema.Union([DeviceToolError, OrchestratorMcpFailure]
 
 const DeviceListTool = Tool.make("device_list", {
   description:
-    "List iOS Simulators and Android Emulators on every device host, what each host can run, and what is open in this thread's Device panel. Call before `device_open` when you do not know a device id.",
+    "List iOS simulators, Android emulators, host capabilities and open devices. Call first if IDs are unknown.",
   // An empty struct serializes as `anyOf [object, array]`, which some
   // providers reject and then drop every tool on the server with it.
   parameters: Schema.Struct({
-    hostId: Schema.optional(
-      Schema.String.annotate({ description: "Limit to one device host. Defaults to all hosts." }),
-    ),
+    hostId: Schema.optional(Schema.String),
   }),
   success: DeviceToolListResult,
   failure: DeviceToolFailure,
@@ -50,7 +48,7 @@ const DeviceListTool = Tool.make("device_list", {
 
 const DeviceOpenTool = Tool.make("device_open", {
   description:
-    "Boot or open in the Device panel with `deviceId` and `hostId` from `device_list` or Fragpipe `selection`. Use the returned `agent-device` command.",
+    "Boot or open by `deviceId` and `hostId` (default local) or Fragpipe `selection` (`platform` if ambiguous). Use the returned `agent-device` command.",
   parameters: DeviceToolOpenInput,
   success: DeviceToolOpenResult,
   failure: DeviceToolFailure,

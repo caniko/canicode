@@ -553,8 +553,15 @@ export const DeviceToolListResult = Schema.Struct({
 export type DeviceToolListResult = typeof DeviceToolListResult.Type;
 
 const BootTimeoutSeconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3600 }));
-const SimulatorUdid = TrimmedNonEmptyString.check(
-  Schema.isPattern(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/),
+// MCP advertises the encoded side of decodeTo. Allow the same padding the decoder trims.
+const SelectionText = Schema.String.check(Schema.isMinLength(1), Schema.isPattern(/\S/u)).pipe(
+  Schema.decodeTo(TrimmedNonEmptyString),
+);
+const udid = /[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
+const SimulatorUdid = Schema.String.check(
+  Schema.isPattern(new RegExp(`^\\s*${udid.source}\\s*$`, "u")),
+).pipe(
+  Schema.decodeTo(TrimmedNonEmptyString.check(Schema.isPattern(new RegExp(`^${udid.source}$`)))),
 );
 const isSimulatorUdid = Schema.is(SimulatorUdid);
 
@@ -578,9 +585,13 @@ function isResourceComponent(value: string): boolean {
 /** Explicit overrides for mobile-target v1. Fragpipe resolves mobile.toml and platform defaults. */
 export const DeviceSelection = Schema.Struct({
   policy: Schema.Literal("fragpipe"),
-  target: Schema.optional(Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"])),
-  transport: Schema.optional(Schema.Literals(["auto", "usb", "wifi", "emulator", "worker", "x86sim"])),
-  serial: Schema.optional(TrimmedNonEmptyString),
+  target: Schema.optionalKey(
+    Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"]),
+  ),
+  transport: Schema.optionalKey(
+    Schema.Literals(["auto", "usb", "wifi", "emulator", "worker", "x86sim"]),
+  ),
+  serial: Schema.optionalKey(SelectionText),
   preferSerials: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isPattern(/^\S(?:[\s\S]*\S)?$/u))).check(
       Schema.makeFilter(
@@ -589,10 +600,10 @@ export const DeviceSelection = Schema.Struct({
       ),
     ),
   ),
-  model: Schema.optional(TrimmedNonEmptyString),
-  avd: Schema.optional(TrimmedNonEmptyString),
-  simulator: Schema.optional(SimulatorUdid),
-  bootTimeoutSeconds: Schema.optional(BootTimeoutSeconds),
+  model: Schema.optionalKey(SelectionText),
+  avd: Schema.optionalKey(SelectionText),
+  simulator: Schema.optionalKey(SimulatorUdid),
+  bootTimeoutSeconds: Schema.optionalKey(BootTimeoutSeconds),
 });
 export type DeviceSelection = typeof DeviceSelection.Type;
 
@@ -624,20 +635,18 @@ export const DeviceMobileCapability = Schema.Literals([
 ]);
 export type DeviceMobileCapability = typeof DeviceMobileCapability.Type;
 
+// Bound the trimmed ID, not its padding. JSON Schema patterns count Unicode code points.
+const openId = (max: number) =>
+  Schema.String.check(
+    Schema.isPattern(new RegExp(String.raw`^\s*\S[\s\S]{0,${max - 1}}\s*$`, "u")),
+  ).pipe(Schema.decodeTo(TrimmedNonEmptyString.check(Schema.isMaxCodePoints(max))));
+
 const DeviceToolOpenRequest = Schema.Struct({
   // optionalKey keeps the MCP JSON codec from treating an explicit null as omission.
-  deviceId: Schema.optionalKey(
-    Schema.String.check(Schema.isPattern(/\S/u)).pipe(Schema.decodeTo(DeviceId)),
-  ),
+  deviceId: Schema.optionalKey(openId(256)),
   selection: Schema.optionalKey(DeviceSelection),
-  platform: Schema.optional(
-    DevicePlatform.annotate({
-      description: "Needed with `selection` when both platforms exist.",
-    }),
-  ),
-  hostId: Schema.optional(
-    DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
-  ),
+  platform: Schema.optionalKey(DevicePlatform),
+  hostId: Schema.optionalKey(openId(128)),
 });
 
 type DeviceToolOpenSelector =
