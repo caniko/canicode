@@ -1,0 +1,74 @@
+[package]
+name = "canicode-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "canicode-gpui"
+path = "src/main.rs"
+
+[features]
+default = []
+perf-probe = ["gpui-kit/profiler", "canicode-ui/perf-probe"]
+driver-in-release = ["gpui-kit/driver-in-release"]
+
+[dependencies]
+anyhow.workspace = true
+async-channel = "2.5"
+canicode-native.workspace = true
+canicode-plan.workspace = true
+canicode-protocol.workspace = true
+canicode-ui = { workspace = true, features = ["gpui"] }
+chrono.workspace = true
+futures.workspace = true
+futures-util.workspace = true
+gpui-kit.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+libp2p = { version = "0.57.0", default-features = false, features = [
+  "tokio",
+  "quic",
+  "request-response",
+  "macros",
+] }
+nix.workspace = true
+notify-rust = "4"
+piying = { git = "https://github.com/caniko/piying-rs", rev = "23ceb0d7b1338c4926083071c14e77bc65fcca6c", default-features = false, features = [
+  "macros",
+  "tracing",
+  "rkyv",
+  "rkyv-codec",
+  "remote",
+] }
+reqwest.workspace = true
+rkyv = "0.8"
+rusqlite.workspace = true
+rustix = { version = "1", features = ["net", "fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+syntect.workspace = true
+sysinfo.workspace = true
+t3-client.workspace = true
+t3-terminal.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tray-icon = { version = "0.25", default-features = false, features = ["libappindicator"] }
+two-face.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-kit = { workspace = true, features = ["x11"] }
+gtk = "0.18"

@@ -61,7 +61,7 @@ import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
   prepareDraftCheckout,
-  usePullRequestDefaultMergeMethodResolver,
+  usePullRequestDefaultMergeMethod,
   writeHandoffToComposer,
 } from "./usePullRequestActions";
 import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
@@ -625,11 +625,10 @@ export function PullRequestDetailPanel({
   }, [condensed, tab]);
   const lastSelectedMergeMethod = useUiStateStore((state) => state.pullRequestMergeMethod);
   const setLastSelectedMergeMethod = useUiStateStore((state) => state.setPullRequestMergeMethod);
-  const resolveProjectDefaultMergeMethod = usePullRequestDefaultMergeMethodResolver(
+  const projectDefaultMergeMethod = usePullRequestDefaultMergeMethod(
     environmentId,
     reference.projectId,
   );
-  const projectDefaultMergeMethod = resolveProjectDefaultMergeMethod();
   const [mergeMethodSelection, setMergeMethodSelection] = useState<{
     readonly pullRequestKey: string;
     readonly method: PullRequestMergeMethod;

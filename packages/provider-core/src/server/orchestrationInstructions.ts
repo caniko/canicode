@@ -1,21 +1,28 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
 import type { McpToolExposureMode } from "./mcpSession.ts";
 
+type WorkerProfile = "interactive" | "scoped_write" | "checkout_read_only" | "supplied_only";
+
+const isInteractive = (profile: WorkerProfile = "interactive") => profile === "interactive";
+
+const delegationPolicy =
+  "Native local helpers are only for unconstrained work in the same checkout. A named provider, model or effort, any isolation, scope or target, other settings, background work or an explicit `delegate_task` request requires app-owned `delegate_task`. If the exact grant is unavailable, report it and stop. Never weaken the request or fall back to a native helper, CLI or Workflow.";
+
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
-export const t3CodeOrchestrationSections = (nativeSubagents = true): ReadonlyArray<string> => [
+const interactiveSections = (nativeSubagents: boolean): ReadonlyArray<string> => [
   `## T3 Code orchestration
 
 Ordinary coding tasks need no T3 tools.
 
 - ${
     nativeSubagents
-      ? `Native subagents: same provider, supported model, no extra settings (Claude \`Agent\`, \`run_in_background:false\`; Codex \`spawn_agent\`, then wait). Use \`delegate_task\` for another provider's model (even a native type), user-requested settings, separate checkouts, background agents or \`delegate_task\` by name. Never background \`Agent\`.`
+      ? `${delegationPolicy} For eligible local work use Claude \`Agent\` with \`run_in_background:false\` or Codex \`spawn_agent\`, then wait.`
       : `Use \`delegate_task\` for all subagents, even on your provider and model.`
   } Workflow only when asked.
 - \`delegate_task\`: another registered project → \`target.projectId\`. Independent edits or separate PR → \`isolation:"worktree"\`. Existing checkout review → \`isolation:"existing_worktree"\` + \`worktreePath\` + \`writeScope:{isolation:"read_only",paths:[]}\`, not shell \`cd\`. Honor narrower grants.
 - “Pass ONLY” limits what you send in the fresh review prompt. Send just the listed material, no parent history. The reviewer may read the relevant checkout under an enforced read-only grant unless the request restricts access or tools.
 - For an explicitly requested supplied-only review, require a zero-checkout, zero-tool grant. Send only the complete relevant diff, base/head revisions and requested evidence. Never substitute checkout access, send secrets or silently truncate the patch.
-- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
+- Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. If an earlier turn lacked the required grant, check live once this turn before delegating or reporting a blocker. Otherwise repeat only after an error or a user-named provider change. Settings go in \`target.options\`. If the provider, model, effort or scope is unavailable, say so. Never weaken scope, switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
 - Every new delegate review or re-check is a new \`delegate_task\` (brief, findings, objections), never a \`t3_thread_send\`. Fix small review findings yourself; start no delegate for them. When told to proceed without a delegate, or to run fewer, \`task_cancel\` the extras. Start no replacement.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
@@ -32,6 +39,11 @@ Ordinary coding tasks need no T3 tools.
 - Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
 ];
+
+export const t3CodeOrchestrationSections = (
+  nativeSubagents = true,
+  profile?: WorkerProfile,
+): ReadonlyArray<string> => (isInteractive(profile) ? interactiveSections(nativeSubagents) : []);
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
 
@@ -67,9 +79,8 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
   "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
-// ACP only: some ACP agents accept the injected MCP server but never expose
-// its tools, so they need the terminal transport other harnesses never use.
-const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`. On Windows, run \`T3_ACP_MCP_CALL\` instead and pipe the JSON to stdin, as in PowerShell \`'{}' | & $env:T3_ACP_MCP_CALL orchestrator_capabilities -\`, writing non-ASCII characters as \`\\uXXXX\` escapes.`;
+// Some ACP agents accept the MCP server without exposing its tools.
+const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `Only for non-delegation tools: if T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call <tool> '<json>'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). On Windows, pipe JSON to \`& $env:T3_ACP_MCP_CALL <tool> -\`, writing non-ASCII characters as \`\\uXXXX\` escapes. Never delegate through a CLI.`;
 
 const T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS = `## T3 Code interaction mode: Default
 
@@ -84,6 +95,8 @@ export interface T3AcpInstructionState {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** A constrained worker must not receive orchestration, even if tools are advertised. */
+  readonly workerProfile?: WorkerProfile;
 }
 
 /** Instruction kinds an ACP provider instance can switch off; all are on by default. */
@@ -106,6 +119,7 @@ export function t3AcpInstructionsDue(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
+    input.previousState.workerProfile === input.state.workerProfile &&
     input.previousState.toolExposure === input.state.toolExposure
   );
 }
@@ -125,7 +139,9 @@ export function t3AcpPromptWithInstructions(input: {
             ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
             : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
         ]),
-    ...(input.state.hasT3Mcp && input.sections?.t3Tools !== false
+    ...(input.state.hasT3Mcp &&
+    isInteractive(input.state.workerProfile) &&
+    input.sections?.t3Tools !== false
       ? [
           T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
@@ -155,13 +171,14 @@ export function t3OrchestrationPrompt(input: {
   readonly prompt: string;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
+  readonly workerProfile?: WorkerProfile;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
 }): string {
-  if (!input.hasT3Mcp) return input.prompt;
+  if (!input.hasT3Mcp || !isInteractive(input.workerProfile)) return input.prompt;
   const instructions = [
     !input.orchestrationDelivered
       ? orchestrationInstructions(input.hasDeviceTools)
@@ -178,6 +195,9 @@ export function t3OrchestrationPrompt(input: {
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
+  workerProfile?: WorkerProfile,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools) : undefined;
+  return hasT3Mcp && isInteractive(workerProfile)
+    ? orchestrationInstructions(hasDeviceTools)
+    : undefined;
 }

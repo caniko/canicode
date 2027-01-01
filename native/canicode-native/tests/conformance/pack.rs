@@ -83,6 +83,54 @@ fn activation_requires_pins_capability_and_slow_modes()->TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn commissioning_observes_without_pinning_or_reloading()->TestResult {
+    use std::{process::Stdio,time::Duration};
+    use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
+
+    let dir=tempfile::tempdir()?;
+    let root=dir.path();
+    commission(root)?;
+    let restore_template=||->TestResult {
+        for file in ["manifest.json","policy.json","capabilities.json","rates.json"] {
+            fs::copy(template().join(file),root.join(file))?;
+        }
+        Ok(())
+    };
+    let mut child=tokio::process::Command::new(env!("CARGO_BIN_EXE_canicode-native"))
+        .arg("ipc").env("CANICODE_POLICY_PACK",root).env("CANICODE_DISABLE_PROCESS_MONITOR","1")
+        .env_remove("CANICODE_MESH_KEY").env_remove("CANICODE_WG_INTERFACE").env_remove("CANICODE_WG_CIDRS")
+        .kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut stdin=child.stdin.take().ok_or("stdin")?;
+    let mut replies=BufReader::new(child.stdout.take().ok_or("stdout")?).lines();
+    let mut evaluate=async |params:Value|->TestResult<Value>{
+        let request=json!({"id":"test","op":"policy.evaluate","params":params});
+        stdin.write_all(format!("{request}\n").as_bytes()).await?;
+        let line=tokio::time::timeout(Duration::from_secs(8),replies.next_line()).await??.ok_or("no reply")?;
+        let mut reply:Value=serde_json::from_str(&line)?;
+        assert_eq!(reply["ok"],true);
+        Ok(reply["result"].take())
+    };
+    let check=json!({"operation":"check_commissioning"});
+    let preview=evaluate(check.clone()).await?;
+    assert_eq!(preview["result"],json!({
+        "enabled":true,"routingMode":"enabled","primaryModel":"openai-codex/gpt-6.3-astra",
+        "models":["openai-codex/gpt-6.3-astra","openai-codex/gpt-6.2-sol"]
+    }));
+    restore_template()?;
+    assert_eq!(evaluate(check.clone()).await?["result"]["enabled"],false);
+    commission(root)?;
+    let route=evaluate(json!({"operation":"route","input":{
+        "role":"main","effort":"medium","mode":"standard","grant":false,"isolated_read_only":false
+    }})).await?;
+    assert_eq!(route["snapshot"],preview["snapshot"]);
+    restore_template()?;
+    assert_eq!(evaluate(check).await?,preview);
+    drop(stdin);
+    assert!(tokio::time::timeout(Duration::from_secs(8),child.wait()).await??.success());
+    Ok(())
+}
+
 pub(super) fn fixture(d:&FixtureInputDescriptor,value:Value)->TestResult<FixtureObservation>{
     let state=&value["state"];let input=&value["input"];
     let (result,evidence)=match d.semantic_operation.as_deref(){

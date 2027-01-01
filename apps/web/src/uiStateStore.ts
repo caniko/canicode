@@ -29,6 +29,7 @@ export interface PersistedUiState {
   sidebarProjectScopeKey?: string | null;
   sidebarProjectScopeKeys?: string[];
   pullRequestMergeMethod?: string;
+  collapsedThreadGroupKeys?: string[];
 }
 
 export interface UiProjectState {
@@ -39,6 +40,7 @@ export interface UiProjectState {
 
 export interface UiThreadState {
   threadLastVisitedAtById: Record<string, string>;
+  collapsedThreadGroupKeys: string[];
 }
 
 export interface UiEndpointState {
@@ -57,6 +59,7 @@ const initialState: UiState = {
   projectOrder: [],
   sidebarProjectScopeKeys: [],
   threadLastVisitedAtById: {},
+  collapsedThreadGroupKeys: [],
   defaultAdvertisedEndpointKey: null,
   pullRequestMergeMethod: "merge",
 };
@@ -140,6 +143,7 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
     projectExpandedById,
     projectOrder,
     threadLastVisitedAtById: sanitizeTimestampRecord(parsed.threadLastVisitedAtById),
+    collapsedThreadGroupKeys: sanitizeStringArray(parsed.collapsedThreadGroupKeys),
     defaultAdvertisedEndpointKey: sanitizeOptionalKey(parsed.defaultAdvertisedEndpointKey),
     sidebarProjectScopeKeys: sanitizeStringArray(
       parsed.sidebarProjectScopeKeys ?? [parsed.sidebarProjectScopeKey],
@@ -183,6 +187,7 @@ export function persistState(state: UiState): void {
         projectExpandedById: state.projectExpandedById,
         projectOrder: state.projectOrder,
         threadLastVisitedAtById: state.threadLastVisitedAtById,
+        collapsedThreadGroupKeys: state.collapsedThreadGroupKeys,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
         // Older clients read only this field.
@@ -363,6 +368,8 @@ export function reorderProjects(
 interface UiStateStore extends UiState {
   markThreadVisited: (threadId: string, visitedAt: string) => void;
   markThreadUnread: (threadId: string, latestTurnCompletedAt: string | null | undefined) => void;
+  toggleThreadGroupCollapsed: (groupKey: string) => void;
+  setThreadGroupCollapsed: (groupKey: string, collapsed: boolean) => void;
   setDefaultAdvertisedEndpointKey: (key: string | null) => void;
   setSidebarProjectScopeKeys: (projectKeys: readonly string[]) => void;
   setPullRequestMergeMethod: (method: PullRequestMergeMethod) => void;
@@ -380,6 +387,24 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) => markThreadVisited(state, threadId, visitedAt)),
   markThreadUnread: (threadId, latestTurnCompletedAt) =>
     set((state) => markThreadUnread(state, threadId, latestTurnCompletedAt)),
+  toggleThreadGroupCollapsed: (groupKey) =>
+    set((state) => ({
+      ...state,
+      collapsedThreadGroupKeys: state.collapsedThreadGroupKeys.includes(groupKey)
+        ? state.collapsedThreadGroupKeys.filter((key) => key !== groupKey)
+        : [...state.collapsedThreadGroupKeys, groupKey],
+    })),
+  setThreadGroupCollapsed: (groupKey, collapsed) =>
+    set((state) => {
+      const currentlyCollapsed = state.collapsedThreadGroupKeys.includes(groupKey);
+      if (currentlyCollapsed === collapsed) return state;
+      return {
+        ...state,
+        collapsedThreadGroupKeys: collapsed
+          ? [...state.collapsedThreadGroupKeys, groupKey]
+          : state.collapsedThreadGroupKeys.filter((key) => key !== groupKey),
+      };
+    }),
   setDefaultAdvertisedEndpointKey: (key) =>
     set((state) => setDefaultAdvertisedEndpointKey(state, key)),
   setSidebarProjectScopeKeys: (projectKeys) =>

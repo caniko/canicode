@@ -11,6 +11,25 @@ import { VoiceSettingsPanel } from "./VoiceSettingsPanel";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 
 vi.mock(import("../../state/session"), { spy: true });
+// The shipped registry is empty. The hoisted factory runs before static imports initialize.
+vi.mock(import("@t3tools/secret-provider-definitions/registry"), async () => {
+  const { SecretProviderKind } = await import("@t3tools/contracts");
+  const Schema = await import("effect/Schema");
+  const vault = {
+    kind: SecretProviderKind.make("vault"),
+    label: "Vault",
+    configSchema: Schema.Struct({}),
+    isReference: (value: string) => value.startsWith("vault://"),
+    referencePlaceholder: "vault://item",
+    invalidReferenceMessage: "Enter a vault reference.",
+  };
+  return {
+    builtInSecretProviderDefinitions: {
+      definitions: [vault],
+      find: (kind) => (kind === vault.kind ? vault : undefined),
+    },
+  };
+});
 vi.mock("../../state/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/environments")>()),
   useEnvironments: () => ({
@@ -24,7 +43,7 @@ vi.mock("../../state/environments", async (importOriginal) => ({
           secretReferences: true,
           settings: {
             secretProviders: {
-              work: { kind: "one_password", label: "Work vault", config: { account: "work" } },
+              work: { kind: "vault", label: "Work vault", config: {} },
             },
           },
           environment: {
@@ -99,6 +118,7 @@ it("cancelling a provider's setup keeps the current destination and writes nothi
       await destination.click();
       await page.getByRole("option", { name: "OpenAI via Laptop" }).click();
       const dialog = page.getByRole("dialog");
+      await dialog.getByLabelText("OpenAI API key", { exact: true }).fill("test-key");
       await dialog.getByRole("button", { name: "Cancel" }).click();
       await expect.element(dialog).not.toBeInTheDocument();
       await expect.element(destination).toHaveTextContent("Laptop");
@@ -127,21 +147,23 @@ it("enables the chosen provider only after a successful setup", async () => {
     },
     async (screen) => {
       const destination = screen.getByRole("combobox", { name: "Transcribe with" });
+      const currentDestination = destination.element();
       await destination.click();
       await page.getByRole("option", { name: "OpenAI via Laptop" }).click();
       const dialog = page.getByRole("dialog");
       await dialog.getByRole("combobox", { name: "OpenAI API key source" }).click();
       await page.getByRole("option", { name: "Work vault" }).click();
-      await dialog.getByLabelText("OpenAI API key reference").fill("op://Work/Voice/key");
+      await dialog.getByLabelText("OpenAI API key reference").fill("vault://voice");
       await userEvent.keyboard("{Enter}");
       await expect.element(dialog.getByRole("alert")).toBeVisible();
       expect(writes).toEqual([]);
+      expect(currentDestination.textContent).toBe("Laptop");
       await expect.element(dialog.getByRole("button", { name: "Save and enable" })).toBeEnabled();
       await dialog.getByLabelText("OpenAI API key reference").click();
       await userEvent.keyboard("{Enter}");
       await expect.element(dialog).not.toBeInTheDocument();
       await expect.element(destination).toHaveTextContent("OpenAI via Laptop");
-      expect(writes).toEqual([{ key: { provider: "work", reference: "op://Work/Voice/key" } }]);
+      expect(writes).toEqual([{ key: { provider: "work", reference: "vault://voice" } }]);
     },
   );
 });

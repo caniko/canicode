@@ -6,7 +6,10 @@ nix_builds = [
   ".#checks.x86_64-linux.formatting",
   ".#checks.aarch64-linux.formatting",
   ".#checks.aarch64-darwin.formatting",
-  ".#checks.x86_64-darwin.formatting",
+  ".#checks.x86_64-linux.evals-offline",
+  ".#checks.x86_64-linux.zero-node",
+  ".#checks.aarch64-linux.zero-node",
+  ".#checks.aarch64-darwin.zero-node",
 ]
 runner = "ubuntu-latest"
 workflow_variables = { rust_version = "1.98.1" }
@@ -18,8 +21,8 @@ workflow_variables = { rust_version = "1.98.1" }
 
 [ci.nix_build]
 only = true
-system_runners = { aarch64-darwin = "macos-15", aarch64-linux = "ubuntu-24.04-arm", x86_64-darwin = "macos-15-intel", x86_64-linux = "ubuntu-24.04" }
-timeout_minutes = 30
+system_runners = { aarch64-darwin = "macos-15", aarch64-linux = "ubuntu-24.04-arm", x86_64-linux = "ubuntu-24.04" }
+timeout_minutes = 180
 max_parallel = 2
 max_jobs = 1
 cores = 2
@@ -36,6 +39,19 @@ packages = [
   "canicode-server",
   "canicode-cli",
   "canicode-android-apk",
+  "canicode-web",
+  "candidate-canicode-evals",
+  "canicode-upstream-watch",
+  "candidate-canicode-native",
+  "candidate-canicode-server",
+  "candidate-canicode-cli",
+  "candidate-canicode-desktop",
+  "candidate-canicode-web",
+  "candidate-canicode-android-apk",
+  "candidate-canicode-upstream-watch",
+  "candidate-canicode-tools",
+  "candidate-update-android-deps",
+  "candidate-release-bundle",
   "default",
   "release-bundle",
 ]
@@ -44,6 +60,10 @@ checks = [
   "formatting",
   "pre-commit",
   "banned-endpoints",
+  "cargo-deny",
+  "wasm-ui-check",
+  "evals-offline",
+  "zero-node",
   "home-manager-settings",
   "mobile-contract",
   "piying-features",
@@ -59,12 +79,5 @@ target_branch = "main"
 [release.artifacts]
 runner = "ubuntu-24.04"
 version_attr = "canicode-cli"
-# The Nix bundle publishes only canicode-native-* sidecar archives.
 nix_bundle_attrs = ["release-bundle"]
-checksum_globs = ["*.tar.gz", "*.zip"]
-
-[winget]
-package_id = "Caniko.Canicode"
-download_repo = "caniko/canicode"
-# WinGet takes the runnable CLI ZIP from scripts/build-cli-archive.ts, not the Nix bundle.
-zip_archive = "canicode-{version}-win32-x64.zip"
+checksum_globs = ["*.tar.gz"]

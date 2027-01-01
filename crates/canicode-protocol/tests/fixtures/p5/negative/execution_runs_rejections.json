@@ -1,0 +1,348 @@
+{
+  "startRejections": [
+    {
+      "case": "missingExplicitNullPolicySnapshot",
+      "payload": {
+        "projectId": "project-1",
+        "requestId": "req-1",
+        "preparedPlanId": "plan-1",
+        "baseBranchRef": "main",
+        "maxConcurrency": 1,
+        "expectedRolesRevision": 0
+      }
+    },
+    {
+      "case": "maxConcurrencyZero",
+      "payload": {
+        "projectId": "project-1",
+        "requestId": "req-1",
+        "preparedPlanId": "plan-1",
+        "baseBranchRef": "main",
+        "maxConcurrency": 0,
+        "expectedRolesRevision": 0,
+        "expectedPolicySnapshot": null
+      }
+    },
+    {
+      "case": "maxConcurrencySeventeen",
+      "payload": {
+        "projectId": "project-1",
+        "requestId": "req-1",
+        "preparedPlanId": "plan-1",
+        "baseBranchRef": "main",
+        "maxConcurrency": 17,
+        "expectedRolesRevision": 0,
+        "expectedPolicySnapshot": null
+      }
+    },
+    {
+      "case": "blankRequestId",
+      "payload": {
+        "projectId": "project-1",
+        "requestId": "   ",
+        "preparedPlanId": "plan-1",
+        "baseBranchRef": "main",
+        "maxConcurrency": 1,
+        "expectedRolesRevision": 0,
+        "expectedPolicySnapshot": null
+      }
+    }
+  ],
+  "eventsInputRejections": [
+    {
+      "case": "rejectsAuditSeqField",
+      "payload": {
+        "projectId": "project-1",
+        "runId": "run-1",
+        "seq": 5
+      }
+    },
+    {
+      "case": "rejectsAfterSeqField",
+      "payload": {
+        "projectId": "project-1",
+        "runId": "run-1",
+        "afterSeq": 5
+      }
+    },
+    {
+      "case": "rejectsNullAfterRevision",
+      "payload": {
+        "projectId": "project-1",
+        "runId": "run-1",
+        "afterRevision": null
+      }
+    }
+  ],
+  "eventsResultRejections": [
+    {
+      "case": "rejectsMapInsteadOfOptionBArray",
+      "payload": {
+        "run": {
+          "id": "run-1",
+          "environmentId": "environment-1",
+          "projectId": "project-1",
+          "preparedPlanId": "plan-1",
+          "baseBranchRef": "main",
+          "maxConcurrency": 1,
+          "status": "running",
+          "revision": 1,
+          "createdAt": "2026-12-26T10:00:00Z",
+          "updatedAt": "2026-12-26T10:00:00Z",
+          "completedAt": null,
+          "nodeCount": 1
+        },
+        "changedNodes": {
+          "T1": {
+            "planThreadId": "T1",
+            "status": "running",
+            "attempt": 1,
+            "fixCyclesUsed": 0,
+            "runtimeThreadId": null,
+            "reviewerThreadId": null,
+            "worktreePath": null,
+            "baseRefSha": null,
+            "headCommitSha": null,
+            "peakTokensObserved": 0,
+            "handoffs": [],
+            "diffViolations": [],
+            "blockingReason": null,
+            "startedAt": null,
+            "completedAt": null
+          }
+        }
+      }
+    },
+    {
+      "case": "rejectsAuditSeqOnEventsResult",
+      "payload": {
+        "seq": 1,
+        "run": {
+          "id": "run-1",
+          "environmentId": "environment-1",
+          "projectId": "project-1",
+          "preparedPlanId": "plan-1",
+          "baseBranchRef": "main",
+          "maxConcurrency": 1,
+          "status": "running",
+          "revision": 1,
+          "createdAt": "2026-12-26T10:00:00Z",
+          "updatedAt": "2026-12-26T10:00:00Z",
+          "completedAt": null,
+          "nodeCount": 1
+        },
+        "changedNodes": []
+      }
+    },
+    {
+      "case": "rejectsChangedNodesExceedingNodeCount",
+      "payload": {
+        "run": {
+          "id": "run-1",
+          "environmentId": "environment-1",
+          "projectId": "project-1",
+          "preparedPlanId": "plan-1",
+          "baseBranchRef": "main",
+          "maxConcurrency": 1,
+          "status": "running",
+          "revision": 1,
+          "createdAt": "2026-12-26T10:00:00Z",
+          "updatedAt": "2026-12-26T10:00:00Z",
+          "completedAt": null,
+          "nodeCount": 0
+        },
+        "changedNodes": [
+          {
+            "planThreadId": "T1",
+            "status": "running",
+            "attempt": 1,
+            "fixCyclesUsed": 0,
+            "runtimeThreadId": null,
+            "reviewerThreadId": null,
+            "worktreePath": null,
+            "baseRefSha": null,
+            "headCommitSha": null,
+            "peakTokensObserved": 0,
+            "handoffs": [],
+            "diffViolations": [],
+            "blockingReason": null,
+            "startedAt": null,
+            "completedAt": null
+          }
+        ]
+      }
+    },
+    {
+      "case": "rejectsDuplicatePlanThreadIdInChangedNodes",
+      "payload": {
+        "run": {
+          "id": "run-1",
+          "environmentId": "environment-1",
+          "projectId": "project-1",
+          "preparedPlanId": "plan-1",
+          "baseBranchRef": "main",
+          "maxConcurrency": 1,
+          "status": "running",
+          "revision": 1,
+          "createdAt": "2026-12-26T10:00:00Z",
+          "updatedAt": "2026-12-26T10:00:00Z",
+          "completedAt": null,
+          "nodeCount": 2
+        },
+        "changedNodes": [
+          {
+            "planThreadId": "T1",
+            "status": "running",
+            "attempt": 1,
+            "fixCyclesUsed": 0,
+            "runtimeThreadId": null,
+            "reviewerThreadId": null,
+            "worktreePath": null,
+            "baseRefSha": null,
+            "headCommitSha": null,
+            "peakTokensObserved": 0,
+            "handoffs": [],
+            "diffViolations": [],
+            "blockingReason": null,
+            "startedAt": null,
+            "completedAt": null
+          },
+          {
+            "planThreadId": "T1",
+            "status": "passed",
+            "attempt": 1,
+            "fixCyclesUsed": 0,
+            "runtimeThreadId": null,
+            "reviewerThreadId": null,
+            "worktreePath": null,
+            "baseRefSha": null,
+            "headCommitSha": null,
+            "peakTokensObserved": 0,
+            "handoffs": [],
+            "diffViolations": [],
+            "blockingReason": null,
+            "startedAt": null,
+            "completedAt": null
+          }
+        ]
+      }
+    }
+  ],
+  "nodeAndHandoffRejections": {
+    "fixCyclesThree": {
+      "planThreadId": "T1",
+      "status": "fixing",
+      "attempt": 1,
+      "fixCyclesUsed": 3,
+      "runtimeThreadId": null,
+      "reviewerThreadId": null,
+      "worktreePath": null,
+      "baseRefSha": null,
+      "headCommitSha": null,
+      "peakTokensObserved": 0,
+      "handoffs": [],
+      "diffViolations": [],
+      "blockingReason": null,
+      "startedAt": null,
+      "completedAt": null
+    },
+    "handoffWordCountMismatch": {
+      "threadId": "T1",
+      "continuationIndex": 1,
+      "wordCount": 5,
+      "summary": "Added schemas",
+      "changedFiles": [
+        "src/lib.rs"
+      ],
+      "verificationResults": "Tests passed",
+      "remainingWork": "Review changes",
+      "createdAt": "2026-12-26T10:00:00Z"
+    },
+    "handoffWrongThreadId": {
+      "planThreadId": "T2",
+      "status": "handoff",
+      "attempt": 1,
+      "fixCyclesUsed": 1,
+      "runtimeThreadId": null,
+      "reviewerThreadId": null,
+      "worktreePath": null,
+      "baseRefSha": null,
+      "headCommitSha": null,
+      "peakTokensObserved": 0,
+      "handoffs": [
+        {
+          "threadId": "T1",
+          "continuationIndex": 1,
+          "wordCount": 2,
+          "summary": "Done now",
+          "changedFiles": [],
+          "verificationResults": "",
+          "remainingWork": "",
+          "createdAt": "2026-12-26T10:00:00Z"
+        }
+      ],
+      "diffViolations": [],
+      "blockingReason": null,
+      "startedAt": null,
+      "completedAt": null
+    }
+  },
+  "revisionRecordMismatch": {
+    "runId": "run-1",
+    "revision": 99,
+    "delta": {
+      "run": {
+        "id": "run-1",
+        "environmentId": "environment-1",
+        "projectId": "project-1",
+        "preparedPlanId": "plan-1",
+        "baseBranchRef": "main",
+        "maxConcurrency": 1,
+        "status": "running",
+        "revision": 1,
+        "createdAt": "2026-12-26T10:00:00Z",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "completedAt": null,
+        "nodeCount": 1
+      },
+      "changedNodes": []
+    }
+  },
+  "runInputInvalidSha": {
+    "runId": "run-1",
+    "compiled": {
+      "version": 1,
+      "environmentId": "environment-1",
+      "projectId": "project-1",
+      "title": "Plan",
+      "budget": {
+        "window": 272000,
+        "ceiling": 258000,
+        "target": 150000,
+        "handoff": 180000,
+        "stop": 200000
+      },
+      "reviewPolicy": {
+        "freshContext": true,
+        "inputs": [
+          "acceptance",
+          "ownedDiff",
+          "testOutput"
+        ],
+        "maxPasses": 1,
+        "maxFixCycles": 2
+      },
+      "handoffMaxWords": 250,
+      "threads": [],
+      "edges": [],
+      "waves": [],
+      "criticalPath": [],
+      "maxParallelism": 0,
+      "initialFrontier": [],
+      "rolesRevision": 0,
+      "policySnapshot": null
+    },
+    "rootSha": "NOT-A-VALID-SHA",
+    "workspaceRoot": "/workspace/example/repo"
+  }
+}

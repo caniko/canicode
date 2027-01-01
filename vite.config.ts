@@ -215,6 +215,7 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: [
+      ".direnv/**",
       ".repos",
       ".repos/**",
       "dist",

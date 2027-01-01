@@ -135,8 +135,10 @@ export function routeKeepsItsHost(route: ConnectionRoute): boolean {
 /** A loopback or LAN host answers within a few seconds or is not there. */
 export function isNearbyAddress(httpBaseUrl: string): boolean {
   try {
-    const kind = directAddressKind(new URL(httpBaseUrl).hostname);
-    return kind === "loopback" || kind === "lan";
+    const hostname = new URL(httpBaseUrl).hostname;
+    const kind = directAddressKind(hostname);
+    // Shared address space can be a remote VPN endpoint, even without a Tailscale label.
+    return kind === "loopback" || (kind === "lan" && !isSharedAddressSpaceHost(hostname));
   } catch {
     return false;
   }

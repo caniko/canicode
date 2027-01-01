@@ -4090,14 +4090,14 @@ describe("OrchestratorMcpService provider resolution", () => {
           efforts: ["low", "high", "xhigh"],
           defaultEffort: "high",
         };
+        const sol = "openai-codex/gpt-6.2-sol";
         const primary = {
           instanceId: ompId,
-          model: "openai/gpt-6.3-astra",
+          model: "openai-codex/gpt-6.3-astra",
           options: [{ id: "thinking", value: "high" }],
         } as const;
         const astra = {
           ...primary,
-          model: "openai-codex/gpt-6.3-astra",
           options: [{ id: "thinking", value: "xhigh" }],
         } as const;
         const projects = [
@@ -4152,6 +4152,19 @@ describe("OrchestratorMcpService provider resolution", () => {
             name: "change provider with override",
             target: { providerInstanceId: peerId, options: { reasoningEffort: "medium" } },
             expected: { instanceId: peerId, model: inherited.model, options: override },
+          },
+          {
+            name: "OMP Gemini Neon alias",
+            target: {
+              providerInstanceId: ompId,
+              model: "gemini-neon-4",
+              options: { thinking: "high" },
+            },
+            expected: {
+              instanceId: ompId,
+              model: neon,
+              options: [{ id: "thinking", value: "high" }],
+            },
           },
           {
             name: "Antigravity model with a thinking suffix",
@@ -4334,7 +4347,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               providerSnapshot({ instanceId: peerId, driver, model: inherited.model }),
               {
                 ...providerSnapshot({ instanceId: ompId, driver: ompDriver }),
-                models: [primary.model, neon, astra.model].map((slug) => ({
+                models: [primary.model, neon, sol].map((slug) => ({
                   slug,
                   name: slug,
                   isCustom: false,
@@ -4805,8 +4818,9 @@ describe("OrchestratorMcpService provider resolution", () => {
               const neonModel = capabilities.providers
                 .find((p) => p.providerInstanceId === ompId)
                 ?.models.find((m) => m.id === neon);
-              assert.isUndefined(neonModel?.scopedDelegation);
-              assert.deepEqual(neonModel?.readOnlyDelegation, {
+              assert.isDefined(neonModel);
+              assert.isUndefined(neonModel.scopedDelegation);
+              assert.deepEqual(neonModel.readOnlyDelegation, {
                 localOnly: true,
                 existingWorktree: true,
                 efforts: ["low", "high", "xhigh"],
@@ -4816,6 +4830,7 @@ describe("OrchestratorMcpService provider resolution", () => {
               for (const search of [
                 "neon-4",
                 "neon-4 high",
+                "gemini-neon-4 high",
                 "Neon-4 Extra",
                 "gemini-neon-4 extra",
                 "ohmypi neon-4 xhigh",
@@ -4832,7 +4847,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 { writeScope: { ...readOnly, paths: ["src"] } },
                 { target: { ...target, options: [{ id: "thinking", value: "medium" }] } },
                 { target: { ...target, environmentId: EnvironmentId.make("remote") } },
-                { target: { ...target, model: primary.model } },
+                { target: { ...target, model: sol } },
                 { isolation: "worktree" },
                 { children: [first] },
               ] as const) {
@@ -4866,10 +4881,10 @@ describe("OrchestratorMcpService provider resolution", () => {
               disabledAtDispatch = false;
               assert.include(refused.message, "disabled");
               assert.deepEqual((yield* (yield* core).ledger.blockers(parentThreadId)).work, []);
-              for (const [role, effort] of [
-                ["research", "high"],
-                ["review", "high"],
-                ["reviewer", "xhigh"],
+              for (const [role, effort, model] of [
+                ["research", "high", neon],
+                ["review", "high", "neon-4"],
+                ["reviewer", "xhigh", "gemini-neon-4"],
               ] as const) {
                 const options = role === "research" ? {} : { options: { thinking: effort } };
                 const expectedRuntimeMode = role === "review" ? "approval-required" : "full-access";
@@ -4877,7 +4892,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                   clientRequestId: `local-neon-${role}`,
                   task: "Inspect",
                   role,
-                  target: yield* decodeTarget({ ...target, ...options }),
+                  target: yield* decodeTarget({ ...target, model, ...options }),
                   writeScope: readOnly,
                   ...(role === "review" ? { runtimeMode: "approval-required" as const } : {}),
                 });

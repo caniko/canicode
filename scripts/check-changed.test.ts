@@ -10,10 +10,20 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-import { runSteps, type Step } from "./check-changed.ts";
+import { runSteps, splitTests, type Step } from "./check-changed.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 describe("check:changed", () => {
+  it("runs desktop preload and CI tests under node:test, not Vitest", () => {
+    const bridge = "apps/desktop/src-tauri/js/desktop-bridge.test.cjs";
+    const ci = ".github/scripts/test-delta.test.cjs";
+    const web = "apps/web/src/composerDraftSync.test.ts";
+    expect(splitTests([bridge.replaceAll("/", "\\"), web, ci, bridge])).toEqual({
+      nodeTests: [bridge, ci],
+      vitestTests: [web],
+    });
+  });
+
   it.effect(
     "keeps weighted steps within the budget, in order, and serial steps one at a time",
     () =>

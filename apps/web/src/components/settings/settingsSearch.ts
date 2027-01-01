@@ -407,12 +407,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("wide full width column layout messages composer monitor")],
   },
   {
-    id: "html-preview-width",
-    title: msg("HTML preview width"),
-    to: "/settings/appearance",
-    searchTerms: [msg("wide full width inline page render chart dashboard artifact centered")],
-  },
-  {
     id: "thread-details-items",
     title: msg("Thread details"),
     to: "/settings/appearance",
@@ -431,12 +425,6 @@ const SETTINGS_SEARCH_ITEMS = [
         "customize layout sidebar thread row card line branch worktree environment machine project pull request issues terminals agents hide move",
       ),
     ],
-  },
-  {
-    id: "effort-display",
-    title: msg("Effort display"),
-    to: "/settings/appearance",
-    searchTerms: [msg("reasoning effort thinking bars graph word label level composer")],
   },
   {
     id: "math-rendering",
@@ -880,12 +868,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "skills-in-slash-menu",
-    title: msg("Show skills in slash menu"),
-    to: "/settings/chat",
-    searchTerms: [msg("command menu dollar $ slash /")],
-  },
-  {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
     to: "/settings/chat",
@@ -983,18 +965,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     scope: "environment-defaults",
     searchTerms: [msg("ghq clone destination host owner repository root layout")],
-  },
-  {
-    id: "unpin-confirmation",
-    title: msg("Unpin confirmation"),
-    to: "/settings/general",
-    searchTerms: [msg("ask before thread pinned section")],
-  },
-  {
-    id: "archive-confirmation",
-    title: msg("Archive confirmation"),
-    to: "/settings/general",
-    searchTerms: [msg("ask before thread second click inline action")],
   },
   {
     id: "delete-confirmation",

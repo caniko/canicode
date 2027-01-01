@@ -12,13 +12,19 @@ import {
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ThreadGroupId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 
 import { m } from "../../i18n/messages.ts";
 import { projectEnvironment } from "../../state/projects.ts";
+import { orchestrationEnvironment } from "../../state/orchestration.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentSession, readEnvironmentScope } from "../../state/server.ts";
 import {
@@ -792,6 +798,119 @@ async function sendMoves(
       alert(title, failureText(result.cause, m(msg("The thread could not be moved."))));
       return false;
     }
+  }
+  return true;
+}
+
+export async function groupThreads(input: {
+  readonly threads: ReadonlyArray<Thread>;
+  readonly groupId?: ThreadGroupId;
+  readonly title?: string | null;
+}) {
+  const first = input.threads[0];
+  if (!first) return false;
+  if (!checkPermission(first, m(msg("Could not group threads")))) return false;
+  const threadIds = [first.id, ...input.threads.slice(1).map((thread) => thread.id)] as readonly [
+    ThreadId,
+    ...ThreadId[],
+  ];
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    orchestrationEnvironment.groupThreads,
+    {
+      environmentId: first.environmentId,
+      input: {
+        threadIds,
+        ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+        ...(input.title === undefined ? {} : { title: input.title }),
+      },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    alert(
+      m(msg("Could not group threads")),
+      failureText(result.cause, m(msg("The threads could not be grouped."))),
+    );
+    return false;
+  }
+  impactHaptic();
+  return true;
+}
+
+export async function renameThreadGroup(input: {
+  readonly environmentId: EnvironmentId;
+  readonly groupId: ThreadGroupId;
+  readonly currentTitle: string | null;
+}) {
+  const entered = await prompt({
+    title: m(msg("Rename group")),
+    initialValue: input.currentTitle ?? "",
+    confirmText: m(msg("Save")),
+  });
+  if (entered === undefined) return false;
+  const trimmed = entered.trim();
+  const nextTitle = trimmed.length > 0 ? trimmed : null;
+  if (nextTitle === (input.currentTitle ?? null)) return true;
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    orchestrationEnvironment.renameThreadGroup,
+    {
+      environmentId: input.environmentId,
+      input: { groupId: input.groupId, title: nextTitle },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    alert(
+      m(msg("Could not rename group")),
+      failureText(result.cause, m(msg("The thread group could not be renamed."))),
+    );
+    return false;
+  }
+  return true;
+}
+
+export async function removeThreadFromGroup(thread: Thread) {
+  if (!checkPermission(thread, m(msg("Could not remove thread from group")))) return false;
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.setGroup,
+    {
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, group: null },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    alert(
+      m(msg("Could not remove thread from group")),
+      failureText(result.cause, m(msg("The thread could not be removed from its group."))),
+    );
+    return false;
+  }
+  return true;
+}
+
+export async function ungroupThreadGroup(input: {
+  readonly environmentId: EnvironmentId;
+  readonly groupId: ThreadGroupId;
+}) {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    orchestrationEnvironment.ungroupThreadGroup,
+    {
+      environmentId: input.environmentId,
+      input: { groupId: input.groupId },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    alert(
+      m(msg("Could not ungroup threads")),
+      failureText(result.cause, m(msg("The thread group could not be ungrouped."))),
+    );
+    return false;
   }
   return true;
 }

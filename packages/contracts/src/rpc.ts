@@ -374,6 +374,7 @@ import {
   OrchestrationV2GetNativeChildWorkError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
+  OrchestrationV2ThreadGroupError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
@@ -517,6 +518,49 @@ import {
   ListTextGeneratorModelsResult,
   TextGeneratorError,
 } from "./settings.ts";
+import {
+  ComposerDraftsStreamEvent,
+  ComposerDraftsSyncInput,
+  ComposerDraftsSyncResult,
+  ComposerDraftSyncError,
+} from "./composerDraft.ts";
+import {
+  ExecutionPlansContextInput,
+  ExecutionPlansContextResult,
+  ExecutionPlansListInput,
+  ExecutionPlansListResult,
+  ExecutionPlansGetInput,
+  ExecutionPlansGetResult,
+  ExecutionPlansCheckInput,
+  ExecutionPlansCheckResult,
+  ExecutionPlansPrepareInput,
+  ExecutionPlansPrepareResult,
+  ExecutionPlansDeleteInput,
+  ExecutionPlansDeleteResult,
+  ExecutionPlansSetDefaultsInput,
+  ExecutionPlansSetDefaultsResult,
+  ExecutionPlanStaleResolutionError,
+} from "./executionPlanRpc.ts";
+import {
+  ExecutionPlansCommissioningInput,
+  ExecutionPlansCommissioningResult,
+  ExecutionRunsStartInput,
+  ExecutionRunsStartResult,
+  ExecutionRunsGetInput,
+  ExecutionRunsGetResult,
+  ExecutionRunsListInput,
+  ExecutionRunsListResult,
+  ExecutionRunsPauseInput,
+  ExecutionRunsPauseResult,
+  ExecutionRunsResumeInput,
+  ExecutionRunsResumeResult,
+  ExecutionRunsCancelInput,
+  ExecutionRunsCancelResult,
+  ExecutionRunsRetryNodeInput,
+  ExecutionRunsRetryNodeResult,
+  ExecutionRunsEventsInput,
+  ExecutionRunsEventsResult,
+} from "./executionRunRpc.ts";
 import {
   WorkflowAnswerInput,
   WorkflowRequestError,
@@ -794,6 +838,24 @@ export const WS_METHODS = {
 
   clientSettingsSubscribe: "clientSettings.subscribe",
   clientSettingsUpdate: "clientSettings.update",
+  composerDraftsSubscribe: "composerDrafts.subscribe",
+  composerDraftsSync: "composerDrafts.sync",
+  executionPlansContext: "executionPlans.context",
+  executionPlansList: "executionPlans.list",
+  executionPlansGet: "executionPlans.get",
+  executionPlansCheck: "executionPlans.check",
+  executionPlansPrepare: "executionPlans.prepare",
+  executionPlansDelete: "executionPlans.delete",
+  executionPlansSetDefaults: "executionPlans.setDefaults",
+  executionPlansCommissioning: "executionPlans.commissioning",
+  executionRunsStart: "executionRuns.start",
+  executionRunsGet: "executionRuns.get",
+  executionRunsList: "executionRuns.list",
+  executionRunsPause: "executionRuns.pause",
+  executionRunsResume: "executionRuns.resume",
+  executionRunsCancel: "executionRuns.cancel",
+  executionRunsRetryNode: "executionRuns.retryNode",
+  executionRunsEvents: "executionRuns.events",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -2787,6 +2849,30 @@ const WsOrchestrationV2ForceStopThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   error: Schema.Union([OrchestrationV2ForceStopThreadError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2GroupThreadsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.groupThreads, {
+  payload: OrchestrationV2RpcSchemas.groupThreads.input,
+  success: OrchestrationV2RpcSchemas.groupThreads.output,
+  error: Schema.Union([OrchestrationV2ThreadGroupError, EnvironmentAuthorizationError]),
+});
+
+const WsOrchestrationV2RenameThreadGroupRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.renameThreadGroup,
+  {
+    payload: OrchestrationV2RpcSchemas.renameThreadGroup.input,
+    success: OrchestrationV2RpcSchemas.renameThreadGroup.output,
+    error: Schema.Union([OrchestrationV2ThreadGroupError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2UngroupThreadGroupRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.ungroupThreadGroup,
+  {
+    payload: OrchestrationV2RpcSchemas.ungroupThreadGroup.input,
+    success: OrchestrationV2RpcSchemas.ungroupThreadGroup.output,
+    error: Schema.Union([OrchestrationV2ThreadGroupError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2GetWorkflowScriptRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
   {
@@ -2911,6 +2997,116 @@ const WsClientSettingsUpdateRpc = Rpc.make(WS_METHODS.clientSettingsUpdate, {
   payload: ClientSettingsSyncUpdateInput,
   success: ClientSettingsSyncSnapshot,
   error: Schema.Union([ClientSettingsSyncError, EnvironmentAuthorizationError]),
+});
+
+const WsComposerDraftsSubscribeRpc = Rpc.make(WS_METHODS.composerDraftsSubscribe, {
+  payload: Schema.Struct({}),
+  success: ComposerDraftsStreamEvent,
+  error: Schema.Union([ComposerDraftSyncError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsComposerDraftsSyncRpc = Rpc.make(WS_METHODS.composerDraftsSync, {
+  payload: ComposerDraftsSyncInput,
+  success: ComposerDraftsSyncResult,
+  error: Schema.Union([ComposerDraftSyncError, EnvironmentAuthorizationError]),
+});
+
+const WsExecutionPlansContextRpc = Rpc.make(WS_METHODS.executionPlansContext, {
+  payload: ExecutionPlansContextInput,
+  success: ExecutionPlansContextResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionPlansListRpc = Rpc.make(WS_METHODS.executionPlansList, {
+  payload: ExecutionPlansListInput,
+  success: ExecutionPlansListResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionPlansGetRpc = Rpc.make(WS_METHODS.executionPlansGet, {
+  payload: ExecutionPlansGetInput,
+  success: ExecutionPlansGetResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionPlansCheckRpc = Rpc.make(WS_METHODS.executionPlansCheck, {
+  payload: ExecutionPlansCheckInput,
+  success: ExecutionPlansCheckResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionPlansPrepareRpc = Rpc.make(WS_METHODS.executionPlansPrepare, {
+  payload: ExecutionPlansPrepareInput,
+  success: ExecutionPlansPrepareResult,
+  error: Schema.Union([ExecutionPlanStaleResolutionError, EnvironmentAuthorizationError]),
+});
+
+const WsExecutionPlansDeleteRpc = Rpc.make(WS_METHODS.executionPlansDelete, {
+  payload: ExecutionPlansDeleteInput,
+  success: ExecutionPlansDeleteResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionPlansSetDefaultsRpc = Rpc.make(WS_METHODS.executionPlansSetDefaults, {
+  payload: ExecutionPlansSetDefaultsInput,
+  success: ExecutionPlansSetDefaultsResult,
+  error: Schema.Union([ExecutionPlanStaleResolutionError, EnvironmentAuthorizationError]),
+});
+
+const WsExecutionPlansCommissioningRpc = Rpc.make(WS_METHODS.executionPlansCommissioning, {
+  payload: ExecutionPlansCommissioningInput,
+  success: ExecutionPlansCommissioningResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsStartRpc = Rpc.make(WS_METHODS.executionRunsStart, {
+  payload: ExecutionRunsStartInput,
+  success: ExecutionRunsStartResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsGetRpc = Rpc.make(WS_METHODS.executionRunsGet, {
+  payload: ExecutionRunsGetInput,
+  success: ExecutionRunsGetResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsListRpc = Rpc.make(WS_METHODS.executionRunsList, {
+  payload: ExecutionRunsListInput,
+  success: ExecutionRunsListResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsPauseRpc = Rpc.make(WS_METHODS.executionRunsPause, {
+  payload: ExecutionRunsPauseInput,
+  success: ExecutionRunsPauseResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsResumeRpc = Rpc.make(WS_METHODS.executionRunsResume, {
+  payload: ExecutionRunsResumeInput,
+  success: ExecutionRunsResumeResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsCancelRpc = Rpc.make(WS_METHODS.executionRunsCancel, {
+  payload: ExecutionRunsCancelInput,
+  success: ExecutionRunsCancelResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsRetryNodeRpc = Rpc.make(WS_METHODS.executionRunsRetryNode, {
+  payload: ExecutionRunsRetryNodeInput,
+  success: ExecutionRunsRetryNodeResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsExecutionRunsEventsRpc = Rpc.make(WS_METHODS.executionRunsEvents, {
+  payload: ExecutionRunsEventsInput,
+  success: ExecutionRunsEventsResult,
+  error: EnvironmentAuthorizationError,
+  stream: true,
 });
 
 const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
@@ -3181,6 +3377,24 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerSignalProcessRpc,
   WsClientSettingsSubscribeRpc,
   WsClientSettingsUpdateRpc,
+  WsComposerDraftsSubscribeRpc,
+  WsComposerDraftsSyncRpc,
+  WsExecutionPlansContextRpc,
+  WsExecutionPlansListRpc,
+  WsExecutionPlansGetRpc,
+  WsExecutionPlansCheckRpc,
+  WsExecutionPlansPrepareRpc,
+  WsExecutionPlansDeleteRpc,
+  WsExecutionPlansSetDefaultsRpc,
+  WsExecutionPlansCommissioningRpc,
+  WsExecutionRunsStartRpc,
+  WsExecutionRunsGetRpc,
+  WsExecutionRunsListRpc,
+  WsExecutionRunsPauseRpc,
+  WsExecutionRunsResumeRpc,
+  WsExecutionRunsCancelRpc,
+  WsExecutionRunsRetryNodeRpc,
+  WsExecutionRunsEventsRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
@@ -3363,6 +3577,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
+  WsOrchestrationV2GroupThreadsRpc,
+  WsOrchestrationV2RenameThreadGroupRpc,
+  WsOrchestrationV2UngroupThreadGroupRpc,
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,

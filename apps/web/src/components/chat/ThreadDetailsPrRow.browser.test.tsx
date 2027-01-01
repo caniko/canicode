@@ -5,6 +5,7 @@ import {
   SourceControlProviderKind,
   ThreadId,
   type PullRequestCheck,
+  type PullRequestMergeMethod,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { DraftId } from "~/composerDraftStore";
@@ -26,7 +27,13 @@ const state = vi.hoisted(() => ({
   updateToast: vi.fn(),
   projects: [] as unknown[],
   pullRequests: [] as unknown[],
-  projectMergeMethods: {} as Record<string, "merge" | "squash" | "rebase">,
+  defaultMergeMethod:
+    vi.fn<
+      (
+        environmentId: EnvironmentId,
+        projectId: ProjectId | null,
+      ) => PullRequestMergeMethod | undefined
+    >(),
 }));
 
 vi.mock(import("~/state/use-atom-command"), () => ({
@@ -97,8 +104,7 @@ vi.mock(import("~/state/query"), async (importOriginal) => ({
 }));
 vi.mock(import("../pullRequest/usePullRequestActions"), async (importOriginal) => ({
   ...(await importOriginal()),
-  usePullRequestDefaultMergeMethodResolver: ((_environmentId: unknown, projectId: unknown) => () =>
-    state.projectMergeMethods[String(projectId)]) as never,
+  usePullRequestDefaultMergeMethod: state.defaultMergeMethod,
 }));
 
 vi.mock(import("~/hooks/useHandleNewThread"), async (original) => ({
@@ -235,7 +241,7 @@ async function setup() {
   state.mergeMethods = ["merge"];
   state.projects = [];
   state.pullRequests = [];
-  state.projectMergeMethods = {};
+  state.defaultMergeMethod.mockReset();
   useComposerDraftStore.getState().clearComposerContent(threadRef);
   useUiStateStore.getState().setPullRequestMergeMethod("merge");
   return renderUi(null);
@@ -275,15 +281,23 @@ const repositoryClone = {
 it.each([
   {
     name: "the thread's own project when it holds the repository too",
-    thread: repositoryClone,
-    repository: "owner/repo",
+    scopedDefault: "merge" as const,
     expected: "merge",
   },
-])("merges a linked pull request with $name", async ({ thread, repository, expected }) => {
+  {
+    name: "the device's last choice when its project has no default",
+    scopedDefault: undefined,
+    expected: "squash",
+  },
+])("merges a linked pull request with $name", async ({ scopedDefault, expected }) => {
+  const thread = repositoryClone;
+  const repository = "owner/repo";
   await using screen = await setup();
-  state.mergeMethods = ["merge", "squash", "rebase"];
+  state.mergeMethods = ["rebase", "merge", "squash"];
   state.projects = [scratchProject, repositoryProject, repositoryClone];
-  state.projectMergeMethods = { scratch: "squash", repository: "rebase", clone: "merge" };
+  state.defaultMergeMethod.mockImplementation((_, projectId) =>
+    projectId === thread.id ? scopedDefault : "rebase",
+  );
   useUiStateStore.getState().setPullRequestMergeMethod("squash");
   state.pullRequests = [
     {

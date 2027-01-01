@@ -239,7 +239,7 @@ function antigravityEnvironment(
 }
 
 /** Bundled Python may look for certificates at paths absent on this Linux distribution. */
-export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(function* (
+const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(function* (
   platform: NodeJS.Platform,
   baseEnv: NodeJS.ProcessEnv,
 ) {

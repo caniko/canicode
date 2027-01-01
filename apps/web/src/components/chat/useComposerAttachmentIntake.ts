@@ -274,8 +274,8 @@ export function useComposerAttachmentIntake(input: {
     // The store drops a repeated image only after compressing it, so a likely repeat prepares
     // without a tile instead of flashing one. Only the store decides it is a duplicate.
     const imageSourceKeys = new Set(
-      [...composerImagesRef.current, ...getPreparingComposerImages(attachmentTargetKey)].map(
-        (image) => composerImageSourceKey(image.file),
+      [...composerImagesRef.current, ...getPreparingComposerImages(attachmentTargetKey)].flatMap(
+        (image) => (image.file !== null ? [composerImageSourceKey(image.file)] : []),
       ),
     );
     // The draft image reuses its placeholder's id and thumbnail so the strip tile stays exactly

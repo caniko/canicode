@@ -28,6 +28,7 @@ import {
   type ThreadListV2ThreadListItem,
 } from "@t3tools/client-runtime/state/thread-list";
 import type { ThreadListProvider } from "@t3tools/client-runtime/state/thread-list-environments";
+import { listProjectThreadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import {
   providerInstanceNameLabel,
   type ThreadRowProviderInstance,
@@ -40,7 +41,7 @@ import {
   MOBILE_DEFAULT_STORED_LAYOUT,
   type SidebarRowLayout,
 } from "@t3tools/client-runtime/thread-row-layout";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import { ThreadGroupId, type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
 import { msg, type Msg } from "gt-i18n";
@@ -60,6 +61,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { environmentServerConfigsAtom, useNowAfter } from "../../state/threadList.ts";
 import { warmThread } from "../../state/threads.ts";
+import { environmentThreadShells } from "../../state/threads.ts";
 import { type MenuEntry, ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -560,10 +562,40 @@ function ThreadListRowView(props: ThreadRowData) {
       case "turn-into-project":
         void Actions.turnThreadIntoProject(thread);
         return;
+      case "group:new":
+        void Actions.groupThreads({ threads: [thread] });
+        return;
+      case "group:rename":
+        if (thread.group != null) {
+          void Actions.renameThreadGroup({
+            environmentId: thread.environmentId,
+            groupId: thread.group.id,
+            currentTitle: thread.group.title,
+          });
+        }
+        return;
+      case "group:remove":
+        void Actions.removeThreadFromGroup(thread);
+        return;
+      case "group:ungroup":
+        if (thread.group != null) {
+          void Actions.ungroupThreadGroup({
+            environmentId: thread.environmentId,
+            groupId: thread.group.id,
+          });
+        }
+        return;
       case "snooze:custom":
         return Actions.chooseCustomSnooze().then((snoozedUntil) =>
           snoozedUntil === undefined ? false : Actions.snoozeThread(thread, snoozedUntil),
         );
+    }
+    if (id.startsWith("group:add:")) {
+      void Actions.groupThreads({
+        threads: [thread],
+        groupId: ThreadGroupId.make(id.slice("group:add:".length)),
+      });
+      return;
     }
     const { actions: swipeActions, snoozeGateNow } = resolveSwipeActions();
     const selection = resolveThreadListV2SnoozeMenuSelection({
@@ -1095,7 +1127,7 @@ function ThreadListRowView(props: ThreadRowData) {
       }}
       style={context.selected ? rowStyles.selectedBg : rowStyles.screenBg}
     >
-      {body}
+      <View layout={item.grouped ? { paddingLeft: 14 } : undefined}>{body}</View>
       {variant === "card" && item.showTrailingDivider ? (
         <View layout={DIVIDER_LAYOUT} style={rowStyles.dividerBg} />
       ) : null}
@@ -1297,6 +1329,67 @@ function threadRowMenu(input: {
           },
         ]
       : []),
+    ...(() => {
+      const fallbackTitle = m(msg({ context: "default thread group name" })`Thread group`);
+      const projectGroups = listProjectThreadGroups(
+        appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+        thread.environmentId,
+        thread.projectId,
+      );
+      if (thread.group == null) {
+        return [
+          {
+            id: "group",
+            title: m(msg("Add to group")),
+            image: "folder.badge.plus",
+            subactions: [
+              ...projectGroups.map((group) => ({
+                id: `group:add:${group.groupId}`,
+                title: group.title ?? fallbackTitle,
+                image: "folder",
+              })),
+              {
+                id: "group:new",
+                title: m(msg("New group")),
+                image: "folder.badge.plus",
+              },
+            ],
+          } satisfies RowMenuAction,
+        ];
+      }
+      const currentGroupId = thread.group.id;
+      return [
+        {
+          id: "group",
+          title: m(msg({ context: "thread group submenu" })`Group`),
+          image: "folder",
+          subactions: [
+            {
+              id: "group:rename",
+              title: m(msg("Rename group")),
+              image: "square.and.pencil",
+            },
+            ...projectGroups
+              .filter((group) => group.groupId !== currentGroupId)
+              .map((group) => ({
+                id: `group:add:${group.groupId}`,
+                title: m(msg`Move to ${{ group: group.title ?? fallbackTitle }}`),
+                image: "folder",
+              })),
+            {
+              id: "group:remove",
+              title: m(msg("Remove from group")),
+              image: "xmark",
+            },
+            {
+              id: "group:ungroup",
+              title: m(msg("Ungroup")),
+              image: "xmark",
+            },
+          ],
+        } satisfies RowMenuAction,
+      ];
+    })(),
   ];
   const layout = (
     parts: Omit<Parameters<typeof layoutThreadListV2RowMenuActions<RowMenuAction>>[0], "nested">,

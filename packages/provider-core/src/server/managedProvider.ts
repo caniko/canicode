@@ -52,7 +52,7 @@ export function getProviderBackendFingerprint(
   return snapshot === undefined ? undefined : providerBackendFingerprints.get(snapshot);
 }
 
-export function tagProviderAccountSwitchVersion(
+function tagProviderAccountSwitchVersion(
   snapshot: ServerProvider,
   version: number | undefined,
 ): ServerProvider {
@@ -68,7 +68,7 @@ export function getProviderAccountSwitchVersion(
   return snapshot === undefined ? undefined : providerAccountSwitchVersions.get(snapshot);
 }
 
-export function tagProviderSourceOrder(
+function tagProviderSourceOrder(
   snapshot: ServerProvider,
   order: { readonly token: object; readonly sequence: number } | undefined,
 ): ServerProvider {

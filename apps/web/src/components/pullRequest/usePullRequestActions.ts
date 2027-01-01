@@ -23,15 +23,7 @@ import {
   type ChangeRequestTerminology,
 } from "@t3tools/client-runtime/source-control-clients";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { useClientSettings, useEnvironmentSettings } from "~/hooks/useSettings";
-import {
-  deriveLogicalProjectKeyFromSettings,
-  derivePhysicalProjectKey,
-  selectProjectGroupingSettings,
-} from "@t3tools/client-runtime/state/project-grouping";
-import { buildPhysicalToLogicalProjectKeyMap } from "~/sidebarProjectGrouping";
-import { useProjects } from "~/state/entities";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { useEnvironmentSettings } from "~/hooks/useSettings";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
@@ -54,34 +46,15 @@ import { pullRequestEntryKey, type EnvironmentPullRequestEntry } from "./pullReq
 
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./changeRequestTerm";
 
-export function usePullRequestDefaultMergeMethodResolver(
+export function usePullRequestDefaultMergeMethod(
   environmentId: EnvironmentId,
   projectId: ProjectId | null,
-) {
-  const projectDefault = useEnvironmentSettings(
+): PullRequestMergeMethod | undefined {
+  return useEnvironmentSettings(
     environmentId,
-    (settings) => resolveProjectSettings(settings, projectId).settings.pullRequestMergeMethod,
+    (settings) =>
+      resolveProjectSettings(settings, projectId).settings.pullRequestMergeMethod ?? undefined,
   );
-  const legacyOverrides = useClientSettings((settings) => settings.pullRequestMergeMethodOverrides);
-  const grouping = useClientSettings(selectProjectGroupingSettings);
-  const projects = useProjects();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  return () => {
-    if (projectDefault != null) return projectDefault;
-    if (Object.keys(legacyOverrides).length === 0) return undefined;
-    const project = projects.find(
-      (candidate) => candidate.environmentId === environmentId && candidate.id === projectId,
-    );
-    if (!project) return undefined;
-    const key =
-      buildPhysicalToLogicalProjectKeyMap({
-        projects,
-        settings: grouping,
-        primaryEnvironmentId,
-      }).get(derivePhysicalProjectKey(project)) ??
-      deriveLogicalProjectKeyFromSettings(project, grouping);
-    return legacyOverrides[key];
-  };
 }
 
 const actionSuccessLabels = (term: ChangeRequestTermKind): Record<PullRequestAction, string> => ({

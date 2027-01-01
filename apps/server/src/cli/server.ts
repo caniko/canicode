@@ -86,11 +86,11 @@ const runServerCommand = Effect.fnUntraced(function* (
         return;
     }
   }
-  const { runServer } = yield* Effect.promise(() => import("../server.ts"));
   const logLevel = yield* GlobalFlag.LogLevel;
   const selectAutomaticPort = yield* AutomaticPort.make.pipe(Effect.provide(ProcessRunner.layer));
   const config = yield* resolveServerConfig({ ...flags, baseDir }, logLevel, {
     ...options,
+    prepareDirectories: false,
     selectAutomaticPort,
   });
   if (socket !== undefined) {
@@ -108,6 +108,15 @@ const runServerCommand = Effect.fnUntraced(function* (
     )
       return yield* new SystemdSocketError({});
   }
+  const { prepareServerStartup } = yield* Effect.promise(
+    () => import("../serverRuntimeStartup.ts"),
+  );
+  const exitCode = yield* prepareServerStartup(config);
+  if (exitCode !== 0) {
+    process.exitCode = exitCode;
+    return;
+  }
+  const { runServer } = yield* Effect.promise(() => import("../server.ts"));
   const run = Effect.raceFirst(
     runServer.pipe(
       Effect.provideService(ServerConfig.ServerConfig, config),

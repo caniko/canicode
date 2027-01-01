@@ -1,4 +1,5 @@
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/proposedPlanText";
+import { useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useState, useId, type ComponentProps } from "react";
 import { AssistantCitationSource } from "./AssistantCitationSource";
@@ -19,6 +20,7 @@ import {
   normalizePlanMarkdownForExport,
 } from "../../proposedPlan";
 import ChatMarkdown from "../ChatMarkdown";
+import { stagePlanImport } from "../executionPlan/planImport";
 import { EllipsisIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -35,10 +37,57 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { readThreadShell, useProjects } from "~/state/entities";
 import { projectEnvironment } from "~/state/projects";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
+
+export function PlanPreviewAction({
+  origin,
+  source,
+  environmentId: fallbackEnvironmentId,
+  threadRef,
+  workspaceRoot,
+}: {
+  origin: "proposed-plan" | "assistant-message";
+  source: string;
+  environmentId: EnvironmentId;
+  threadRef: ScopedThreadRef | undefined;
+  workspaceRoot: string | undefined;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const projects = useProjects();
+  const openPreview = () => {
+    const environmentId = threadRef?.environmentId ?? fallbackEnvironmentId;
+    const projectId = threadRef
+      ? readThreadShell(threadRef)?.projectId
+      : projects.find(
+          (project) =>
+            project.environmentId === environmentId && project.workspaceRoot === workspaceRoot,
+        )?.id;
+    if (!projectId) {
+      toastManager.add(stackedThreadToast({ type: "error", title: gt`Project is unavailable` }));
+      return;
+    }
+    const importToken = stagePlanImport({ environmentId, projectId, source, origin });
+    void navigate({
+      to: "/execution-plans",
+      search: { env: environmentId, project: projectId, importToken },
+    });
+  };
+
+  return origin === "proposed-plan" ? (
+    <MenuItem onClick={openPreview}>
+      <T>Preview execution plan</T>
+    </MenuItem>
+  ) : (
+    <Button type="button" size="xs" variant="ghost-muted" className="mt-1.5" onClick={openPreview}>
+      <T>Open in Preview</T>
+    </Button>
+  );
+}
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown,
@@ -210,6 +259,13 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             >
               <T>Save to workspace</T>
             </MenuItem>
+            <PlanPreviewAction
+              origin="proposed-plan"
+              source={planMarkdown}
+              environmentId={environmentId}
+              threadRef={threadRef}
+              workspaceRoot={workspaceRoot}
+            />
           </MenuPopup>
         </Menu>
       </div>

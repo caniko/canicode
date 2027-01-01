@@ -925,7 +925,7 @@ export const IRIS_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
-export const OCEAN_BLUE_THEME: ThemeDefinition = {
+const OCEAN_BLUE_THEME: ThemeDefinition = {
   id: "ocean-blue",
   label: "Ocean Blue",
   appearance: "dark",

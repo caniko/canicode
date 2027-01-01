@@ -45,14 +45,11 @@ export function isProviderSkillUserInvocable(
 
 export function getProviderSkillsForSlashMenu(
   skills: ReadonlyArray<ServerProviderSkill>,
-  showSkillsInSlashMenu: boolean,
 ): ServerProviderSkill[] {
-  return showSkillsInSlashMenu
-    ? dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))
-    : [];
+  return dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable));
 }
 
-/** Claude Code lists each user-invocable skill as a native command too; those stay hidden even when skills are. */
+/** Claude Code also lists user-invocable skills as native commands. Show each skill only once. */
 export function getProviderSlashCommandsForSlashMenu(
   slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
   skills: ReadonlyArray<ServerProviderSkill>,

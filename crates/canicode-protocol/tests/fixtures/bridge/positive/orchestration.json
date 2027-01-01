@@ -1,0 +1,340 @@
+{
+  "threadStreamWithUnknownAndIdTable": [
+    {
+      "kind": "synchronized"
+    },
+    {
+      "kind": "snapshot",
+      "snapshotSequence": 1,
+      "projection": {
+        "thread": {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": 2,
+          "projectId": "project-1",
+          "title": "Demo Thread",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "provider": "codex",
+            "model": "gpt-6-astra",
+            "options": {
+              "thinking": "high"
+            }
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": "main",
+          "worktreePath": null,
+          "activeProviderThreadId": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread-1"
+          },
+          "forkedFrom": null,
+          "createdAt": "2026-04-20T00:00:00.000Z",
+          "updatedAt": "2026-04-20T00:00:00.000Z",
+          "archivedAt": null,
+          "pinnedAt": null,
+          "deletedAt": null,
+          "futurePersistedField": "keep-me"
+        },
+        "runs": [],
+        "attempts": [],
+        "nodes": [],
+        "subagents": [],
+        "providerSessions": [],
+        "providerThreads": [],
+        "providerTurns": [],
+        "runtimeRequests": [],
+        "messages": [],
+        "plans": [],
+        "turnItems": [
+          {
+            "id": 0,
+            "type": "hologram",
+            "threadId": 2,
+            "runId": null,
+            "nodeId": null,
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 1,
+            "status": "completed",
+            "title": null,
+            "startedAt": null,
+            "completedAt": null,
+            "updatedAt": "2026-04-20T00:00:00.000Z",
+            "beam": "ref-1"
+          },
+          {
+            "id": 1,
+            "type": "system_notice",
+            "threadId": 2,
+            "runId": null,
+            "nodeId": null,
+            "providerThreadId": null,
+            "providerTurnId": null,
+            "nativeItemRef": null,
+            "parentItemId": null,
+            "ordinal": 2,
+            "status": "completed",
+            "title": null,
+            "startedAt": null,
+            "completedAt": null,
+            "updatedAt": "2026-04-20T00:00:00.000Z",
+            "message": "Hello"
+          }
+        ],
+        "checkpointScopes": [],
+        "checkpoints": [],
+        "contextHandoffs": [],
+        "contextTransfers": [],
+        "visibleTurnItems": [
+          {
+            "position": 0,
+            "visibility": "local",
+            "sourceThreadId": 2,
+            "sourceItemId": 0,
+            "item": {
+              "id": 0,
+              "type": "hologram",
+              "threadId": 2,
+              "runId": null,
+              "nodeId": null,
+              "providerThreadId": null,
+              "providerTurnId": null,
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 1,
+              "status": "completed",
+              "title": null,
+              "startedAt": null,
+              "completedAt": null,
+              "updatedAt": "2026-04-20T00:00:00.000Z",
+              "beam": "ref-1"
+            }
+          },
+          {
+            "position": 1,
+            "visibility": "local",
+            "sourceThreadId": 2,
+            "sourceItemId": 1,
+            "item": {
+              "id": 1,
+              "type": "system_notice",
+              "threadId": 2,
+              "runId": null,
+              "nodeId": null,
+              "providerThreadId": null,
+              "providerTurnId": null,
+              "nativeItemRef": null,
+              "parentItemId": null,
+              "ordinal": 2,
+              "status": "completed",
+              "title": null,
+              "startedAt": null,
+              "completedAt": null,
+              "updatedAt": "2026-04-20T00:00:00.000Z",
+              "message": "Hello"
+            }
+          }
+        ],
+        "updatedAt": "2026-04-20T00:00:00.000Z"
+      },
+      "ids": [
+        "item-future",
+        "item-known",
+        "thread-1"
+      ]
+    },
+    {
+      "kind": "event",
+      "sequence": 2,
+      "event": {
+        "id": "event-2",
+        "type": "run.from-a-future-server",
+        "threadId": "thread-1",
+        "occurredAt": "2026-04-20T00:00:00.000Z",
+        "payload": {
+          "runId": "run-1"
+        }
+      }
+    },
+    {
+      "kind": "event",
+      "sequence": 3,
+      "event": {
+        "id": "event-3",
+        "type": "turn-item.updated",
+        "threadId": "thread-1",
+        "occurredAt": "2026-04-20T00:00:00.000Z",
+        "payload": {
+          "id": "item-future-2",
+          "type": "hologram",
+          "threadId": "thread-1",
+          "runId": null,
+          "nodeId": null,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 3,
+          "status": "completed",
+          "title": null,
+          "startedAt": null,
+          "completedAt": null,
+          "updatedAt": "2026-04-20T00:00:00.000Z"
+        }
+      }
+    },
+    {
+      "kind": "event",
+      "sequence": 4,
+      "event": {
+        "id": "event-4",
+        "type": "provider-session.detached",
+        "threadId": "thread-1",
+        "occurredAt": "2026-04-20T00:00:00.000Z",
+        "payload": {
+          "providerSessionId": "provider-session-1",
+          "detachedAt": "2026-04-20T00:00:00.000Z"
+        }
+      }
+    }
+  ],
+  "historyPageWithIdTable": {
+    "snapshotSequence": 5,
+    "items": [
+      {
+        "position": 0,
+        "visibility": "local",
+        "sourceThreadId": 0,
+        "sourceItemId": 1,
+        "item": {
+          "id": 1,
+          "type": "hologram",
+          "threadId": 0,
+          "runId": null,
+          "nodeId": null,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1,
+          "status": "completed",
+          "title": null,
+          "startedAt": null,
+          "completedAt": null,
+          "updatedAt": "2026-04-20T00:00:00.000Z"
+        }
+      },
+      {
+        "position": 1,
+        "visibility": "local",
+        "sourceThreadId": 0,
+        "sourceItemId": 2,
+        "item": {
+          "id": 2,
+          "type": "system_notice",
+          "threadId": 0,
+          "runId": null,
+          "nodeId": null,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 2,
+          "status": "completed",
+          "title": null,
+          "startedAt": null,
+          "completedAt": null,
+          "updatedAt": "2026-04-20T00:00:00.000Z",
+          "message": "Visible item"
+        }
+      }
+    ],
+    "nextCursor": null,
+    "hasMoreHistory": false,
+    "ids": [
+      "thread-1",
+      "item-future",
+      "item-known"
+    ]
+  },
+  "shellStreamSnapshot": {
+    "kind": "snapshot",
+    "snapshot": {
+      "schemaVersion": 2,
+      "snapshotSequence": 10,
+      "threads": [
+        {
+          "createdBy": "user",
+          "creationSource": "web",
+          "id": "thread-1",
+          "projectId": "project-1",
+          "title": "Main thread",
+          "providerInstanceId": "codex",
+          "modelSelection": {
+            "instanceId": "codex",
+            "model": "gpt-6-astra"
+          },
+          "runtimeMode": "full-access",
+          "interactionMode": "default",
+          "branch": "main",
+          "worktreePath": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "rootThreadId": "thread-1"
+          },
+          "forkedFrom": null,
+          "activeProviderThreadId": null,
+          "latestRunId": null,
+          "activeRunId": null,
+          "status": "idle",
+          "pendingRuntimeRequest": null,
+          "latestVisibleMessage": null,
+          "latestUserMessageAt": null,
+          "hasActionableProposedPlan": false,
+          "itemCount": 2,
+          "visibleItemCount": 1,
+          "createdAt": "2026-04-20T00:00:00.000Z",
+          "updatedAt": "2026-04-20T00:00:00.000Z",
+          "archivedAt": null,
+          "settledOverride": null,
+          "settledAt": null
+        }
+      ],
+      "archivedThreads": [],
+      "projects": [
+        {
+          "id": "project-1",
+          "title": "Example",
+          "workspaceRoot": "/workspace/example",
+          "defaultModelSelection": null,
+          "scripts": [],
+          "createdAt": "2026-04-20T00:00:00.000Z",
+          "updatedAt": "2026-04-20T00:00:00.000Z"
+        }
+      ]
+    }
+  },
+  "paperclipAdmissionStart": {
+    "action": "start",
+    "requestId": "paperclip_req_01"
+  },
+  "paperclipAdmissionSend": {
+    "action": "send",
+    "requestId": "paperclip_req_02",
+    "threadId": "thread-1"
+  },
+  "clientRollbackCommand": {
+    "type": "checkpoint.rollback",
+    "commandId": "rollback-1",
+    "threadId": "thread-1",
+    "scopeId": "scope-1",
+    "checkpointId": "checkpoint-1"
+  }
+}

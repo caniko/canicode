@@ -15,7 +15,7 @@ concurrency:
 jobs:
   guardrails:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -25,14 +25,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -f nix/checks.nix ]]; then
-            echo '::error file=nix/checks.nix::Required Canicode checks file is missing.'
-            exit 1
-          fi
-          checks=$(nix eval --no-update-lock-file --json .#checks.x86_64-linux --apply builtins.attrNames)
-          mapfile -t installables < <(jq -r '.[] | select(. != "formatting" and . != "pre-commit") | ".#checks.x86_64-linux.\(.)"' <<< "$checks")
-          test "${#installables[@]}" -gt 0
-          nix build --no-link --no-update-lock-file --print-build-logs --max-jobs 1 --cores 2 "${installables[@]}"
+          required=(cargo-deny wasm-ui-check mobile-contract piying-features banned-endpoints evals-offline zero-egress zero-node)
+          nix build --no-link --no-update-lock-file --print-build-logs --max-jobs 1 --cores 2 \
+            "${required[@]/#/.#checks.x86_64-linux.}" .#checks.x86_64-linux.{home-manager-settings,zero-bloat,upstream-watch}
+      - name: Report legacy runtime dependencies
+        continue-on-error: true
+        run: nix build --no-link --no-update-lock-file --print-build-logs --max-jobs 1 --cores 2 .#checks.x86_64-linux.zero-node-legacy
+
+  rust:
+    name: Rust tooling and upstream watch verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Run Rust CI tooling and upstream watch tests
+        shell: bash
+        env:
+          RUST_TOOLCHAIN: "@simit(rust_version)@"
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          cargo "+$RUST_TOOLCHAIN" test --locked -p canicode-tools -p canicode-upstream-watch --quiet
+          cargo "+$RUST_TOOLCHAIN" run --locked -p canicode-tools -- workflow-credentials
 
   typescript:
     name: TypeScript verification

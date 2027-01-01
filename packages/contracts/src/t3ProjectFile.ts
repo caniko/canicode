@@ -7,7 +7,7 @@ import type { ProjectScopedServerSettingKey, ServerSettings } from "./settings.t
 
 export const T3_PROJECT_FILE_NAME = "t3.json";
 
-export const T3_PROJECT_FILE_SCHEMA_URL =
+const T3_PROJECT_FILE_SCHEMA_URL =
   "https://raw.githubusercontent.com/caniko/canicode/main/t3.schema.json";
 
 const T3_PROJECT_FILE_PATH_MAX_LENGTH = 512;

@@ -84,16 +84,16 @@ function Column() {
       <div data-model-picker-effort>
         <ComposerEffortColumn traits={traits} />
       </div>
-      <p role="status">{describeComposerEffort(traits, "bars", "sm").suffix}</p>
+      <p role="status">{describeComposerEffort(traits, "sm").suffix}</p>
     </>
   );
 }
 
-it("draws an agent's reasoning as bars and keeps its mode out of the levels", async () => {
+it("shows the agent's reasoning label and keeps its mode out of the levels", async () => {
   await using screen = await render(<Column />, { router: false }); // no routes involved
   const status = screen.getByRole("status");
-  expect(status.element().querySelector("[data-composer-effort-glyph]")).not.toBeNull();
-  await expect.element(status).toHaveTextContent("");
+  await expect.element(status).toHaveTextContent("Medium");
+  expect(status.element().querySelector("svg")).toBeNull();
 
   const levels = screen.getByRole("radiogroup", { name: "Thinking" });
   await expect.element(levels.getByRole("radio")).toHaveLength(3);
@@ -123,4 +123,34 @@ it("draws an agent's reasoning as bars and keeps its mode out of the levels", as
     .element(screen.getByRole("button", { name: "Session Mode: Plan" }))
     .toBeInTheDocument();
   await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
+
+  await userEvent.click(levels.getByRole("radio", { name: "High" }));
+  await expect.element(status).toHaveTextContent("High");
+});
+
+it.each([
+  ["fast", 1],
+  ["ultrafast", 2],
+] as const)("shows %s service with %i bolt(s)", async (currentValue, bolts) => {
+  const traits = traitsInput([], () => {});
+  const capabilities = createModelCapabilities({
+    optionDescriptors: [
+      {
+        id: "serviceTier",
+        label: "Speed",
+        type: "select",
+        currentValue,
+        options: [
+          { id: "fast", label: "Fast" },
+          { id: "ultrafast", label: "Ultrafast" },
+        ],
+      },
+    ],
+  });
+  const { suffix } = describeComposerEffort(
+    { ...traits, models: [{ ...models[0]!, capabilities }] },
+    "sm",
+  );
+  await using screen = await render(<p role="status">{suffix}</p>, { router: false });
+  expect(screen.getByRole("status").element().querySelectorAll(".lucide-zap")).toHaveLength(bolts);
 });

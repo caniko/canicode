@@ -1503,7 +1503,7 @@ export function resolveClaudeLaunchArgSettingSources(
   return sources;
 }
 
-export const MAX_CLAUDE_SETTINGS_FILE_BYTES = 1024 * 1024;
+const MAX_CLAUDE_SETTINGS_FILE_BYTES = 1024 * 1024;
 
 export type ClaudeLaunchArgSettingsReadResult =
   | { readonly status: "absent" }

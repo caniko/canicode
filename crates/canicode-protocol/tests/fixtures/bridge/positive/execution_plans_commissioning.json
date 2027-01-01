@@ -1,0 +1,53 @@
+{
+  "input": {
+    "projectId": "contracts"
+  },
+  "commissioned": {
+    "policyPackId": "openai-astra-sol",
+    "enabled": true,
+    "commissioned": true,
+    "routingMode": "enabled",
+    "modelSlugMismatches": [],
+    "readOnlyProfile": {
+      "available": true,
+      "model": "openai-codex/gpt-6.3-astra",
+      "efforts": [
+        "high",
+        "xhigh"
+      ],
+      "reason": null
+    },
+    "scopedProfile": {
+      "available": true,
+      "model": "openai-codex/gpt-6.2-sol",
+      "efforts": [
+        "medium",
+        "high"
+      ],
+      "reason": null
+    }
+  },
+  "uncommissionedDiagnostic": {
+    "policyPackId": "openai-astra-sol",
+    "enabled": true,
+    "commissioned": false,
+    "routingMode": "observation_only",
+    "modelSlugMismatches": [
+      "openai-codex/gpt-6.2-sol"
+    ],
+    "readOnlyProfile": {
+      "available": false,
+      "model": null,
+      "efforts": [],
+      "reason": "OMP isolation is not configured or failed host validation."
+    },
+    "scopedProfile": {
+      "available": true,
+      "model": "openai-codex/gpt-6.3-astra",
+      "efforts": [
+        "high"
+      ],
+      "reason": null
+    }
+  }
+}

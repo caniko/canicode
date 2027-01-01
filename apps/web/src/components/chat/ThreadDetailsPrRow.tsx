@@ -51,7 +51,7 @@ import {
 } from "../pullRequest/pullRequestPresentation";
 import {
   usePullRequestActionRunner,
-  usePullRequestDefaultMergeMethodResolver,
+  usePullRequestDefaultMergeMethod,
   usePullRequestHandoffs,
   writeHandoffToComposer,
   type PullRequestThreadTask,
@@ -182,7 +182,7 @@ export function ThreadDetailsPrRow({
   });
   const { handoff, startHandoff } = usePullRequestHandoffs({ environmentId, detail });
   const lastSelectedMergeMethod = useUiStateStore((state) => state.pullRequestMergeMethod);
-  const resolveProjectDefaultMergeMethod = usePullRequestDefaultMergeMethodResolver(
+  const projectDefaultMergeMethod = usePullRequestDefaultMergeMethod(
     environmentId,
     (project?.id as ProjectId | undefined) ?? null,
   );
@@ -201,7 +201,7 @@ export function ThreadDetailsPrRow({
   const selectedMergeMethod = resolvePullRequestMergeMethod(
     allowedPullRequestMergeMethods(detail),
     null,
-    resolveProjectDefaultMergeMethod(),
+    projectDefaultMergeMethod,
     lastSelectedMergeMethod,
   );
   const mergeMethodKey =

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="SecureStore.xml" />
+        <exclude domain="file" path="canicode-native" />
+        <exclude domain="file" path="SQLite" />
+        <exclude domain="file" path="composer-drafts" />
+        <exclude domain="file" path="thread-outbox" />
+        <exclude domain="file" path="incoming-shares" />
+        <exclude domain="file" path="t3-composer-attachments" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="SecureStore.xml" />
+        <exclude domain="file" path="canicode-native" />
+    </device-transfer>
+</data-extraction-rules>

@@ -109,6 +109,15 @@ describe("V2 preview upgrade", () => {
         [128, "RunRestartContinuationIndex"],
         [129, "PendingSettleScripts"],
         [130, "CleanMessageSearchIndex"],
+        [131, "WebPushSubscriptions"],
+        [132, "DeletedThreadResources"],
+        [133, "FleetixClaimJournal"],
+        [134, "FleetixClaimJournalAck"],
+        [135, "core_orchestration"],
+        [136, "policy_outcomes"],
+        [137, "Autopilot"],
+        [138, "ComposerDrafts"],
+        [139, "ExecutionPlans"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

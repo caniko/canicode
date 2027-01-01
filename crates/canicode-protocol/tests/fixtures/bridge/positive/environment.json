@@ -1,0 +1,115 @@
+{
+  "legacyMinimal": {
+    "environmentId": "env-local-1",
+    "label": "Local Dev",
+    "platform": {
+      "os": "linux",
+      "arch": "x64",
+      "machine": "future-quantum-node"
+    },
+    "serverVersion": "0.1.14",
+    "capabilities": {
+      "serverInstallation": {
+        "kind": "future-manager",
+        "bin": "/opt/future"
+      },
+      "futureExperimentalFlag": true
+    },
+    "futureTopLevelExt": {
+      "note": "preserved"
+    }
+  },
+  "t3LauncherUntrimmed": {
+    "environmentId": "env-local-2",
+    "label": "Launcher Host",
+    "platform": {
+      "os": "darwin",
+      "arch": "arm64",
+      "machine": "mac-studio"
+    },
+    "serverVersion": "0.2.0",
+    "orchestrationProtocolVersion": 2,
+    "databaseMigration": 142,
+    "capabilities": {
+      "repositoryIdentity": true,
+      "fileAttachments": {
+        "maxUploadBytes": 52428800
+      },
+      "normalizedImageUploads": {
+        "maxUploadBytes": 10485760,
+        "mimeTypes": [
+          "image/jxl"
+        ]
+      },
+      "serverSelfUpdate": "boot-service",
+      "serverInstallation": {
+        "kind": "t3-launcher",
+        "launcher": "/opt/bin/t3 ",
+        "baseDir": " /data/t3 "
+      },
+      "composerDraftSync": true
+    }
+  },
+  "httpErrors": [
+    {
+      "_tag": "EnvironmentRequestInvalidError",
+      "code": "invalid_request",
+      "reason": "invalid_command",
+      "traceId": "trace-001"
+    },
+    {
+      "_tag": "EnvironmentAuthInvalidError",
+      "code": "auth_invalid",
+      "reason": "invalid_credential",
+      "dpopFailureReason": "replay",
+      "traceId": "trace-002"
+    },
+    {
+      "_tag": "EnvironmentScopeRequiredError",
+      "code": "insufficient_scope",
+      "requiredScope": "orchestration:operate",
+      "requiredPermission": "settings:write",
+      "traceId": "trace-003"
+    },
+    {
+      "_tag": "EnvironmentConnectApprovalPendingError",
+      "code": "connect_approval_pending",
+      "traceId": "trace-004"
+    },
+    {
+      "_tag": "EnvironmentOperationForbiddenError",
+      "code": "operation_forbidden",
+      "reason": "current_session_revoke_not_allowed",
+      "traceId": "trace-005"
+    },
+    {
+      "_tag": "EnvironmentResourceNotFoundError",
+      "code": "not_found",
+      "reason": "thread_not_found",
+      "traceId": "trace-006"
+    },
+    {
+      "_tag": "EnvironmentInternalError",
+      "code": "internal_error",
+      "reason": "internal_error",
+      "detail": "Synthetic error detail",
+      "traceId": "trace-007"
+    }
+  ],
+  "reachability": [
+    {
+      "status": "reachable",
+      "checkedAt": "2026-12-26T10:00:00Z",
+      "readyConnections": 4,
+      "protocol": "quic"
+    },
+    {
+      "status": "unreachable",
+      "checkedAt": "2026-12-26T10:01:00Z",
+      "cause": "edge_unreachable",
+      "reason": "Tunnel edge unreachable",
+      "hint": null,
+      "fix": "Check outbound UDP 7844"
+    }
+  ]
+}

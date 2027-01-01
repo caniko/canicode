@@ -14,7 +14,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_notification::NotificationExt;
@@ -264,6 +264,7 @@ pub(crate) enum WindowAction {
     Minimize,
     ToggleMaximize,
     Hide,
+    Quit,
     Fullscreen,
     Zoom,
 }
@@ -297,6 +298,13 @@ pub(crate) fn window_action(
             }
         }
         WindowAction::Hide => window.hide().map_err(err),
+        WindowAction::Quit => {
+            if window.label() != "main" {
+                return Err("Only the main window can quit".into());
+            }
+            window.app_handle().exit(0);
+            Ok(())
+        }
         WindowAction::Fullscreen => {
             let enabled = value
                 .as_ref()

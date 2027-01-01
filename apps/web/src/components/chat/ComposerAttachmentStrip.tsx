@@ -24,6 +24,7 @@ import {
   type ComposerImageAttachment,
   type DraftId,
   composerFileNeedsReattach,
+  composerImageNeedsReattach,
 } from "../../composerDraftStore";
 import { retryAttachmentUpload, useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
 import {
@@ -33,6 +34,7 @@ import {
 import { useAttachmentUploadProgress } from "../../hooks/useAttachmentUploadProgress";
 import { isHeicImageFile } from "../../lib/imageCompression";
 import { isJxlImageFile } from "../../lib/jxlDecoder";
+import { useAssetUrlState } from "~/assets/assetUrls";
 import {
   type PendingSnapShotAnimation,
   scheduleSnapShotAnimationDestination,
@@ -86,6 +88,37 @@ function ComposerImageFallback() {
     >
       <ImageIcon aria-hidden="true" className="size-4" />
     </span>
+  );
+}
+
+function RemoteComposerImageThumbnail({
+  environmentId,
+  attachmentId,
+  name,
+  mimeType,
+  className,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly className: string;
+}) {
+  const asset = useAssetUrlState(environmentId, {
+    _tag: "attachment",
+    attachmentId,
+  });
+  if (asset._tag !== "Success") {
+    return <ComposerImageFallback />;
+  }
+  return (
+    <AttachmentImage
+      name={name}
+      mimeType={mimeType}
+      src={asset.url}
+      alt={name}
+      className={className}
+    />
   );
 }
 
@@ -240,12 +273,25 @@ export function ComposerAttachmentMediaRow({
                 snapShotAnimationPending && "invisible",
               )}
             >
-              {!ready || ready.previewUrl ? (
+              {!ready ||
+              ready.previewUrl ||
+              (ready.uploadedAttachmentId && ready.uploadEnvironmentId) ? (
                 <button
                   type="button"
-                  className={cn("h-full w-full", ready && "cursor-zoom-in")}
+                  className={cn(
+                    "h-full w-full",
+                    ready &&
+                      (ready.previewUrl ||
+                        (ready.uploadedAttachmentId && ready.uploadEnvironmentId)) &&
+                      "cursor-zoom-in",
+                  )}
                   aria-label={gt`Preview ${{ name: image.name }}`}
-                  disabled={!ready}
+                  disabled={
+                    !ready ||
+                    (!ready.previewUrl &&
+                      !ready.file &&
+                      !(ready.uploadedAttachmentId && ready.uploadEnvironmentId))
+                  }
                   onClick={() => {
                     const preview = buildExpandedImagePreview(
                       images,
@@ -257,27 +303,41 @@ export function ComposerAttachmentMediaRow({
                     onExpandImage(preview);
                   }}
                 >
-                  <ComposerImageThumbnail
-                    file={image.file}
-                    alt={image.name}
-                    className="h-full w-full object-cover"
-                    fallback={
-                      ready &&
-                      (isHeicImageFile({ name: ready.name, type: ready.mimeType }) ||
-                        isJxlImageFile({ name: ready.name, type: ready.mimeType })) ? (
-                        <AttachmentImage
-                          name={ready.name}
-                          mimeType={ready.mimeType}
-                          src={ready.previewUrl}
-                          alt=""
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <ComposerImageFallback />
-                      )
-                    }
-                  />
+                  {image.file !== null ? (
+                    <ComposerImageThumbnail
+                      file={image.file}
+                      alt={image.name}
+                      className="h-full w-full object-cover"
+                      fallback={
+                        ready &&
+                        (isHeicImageFile({ name: ready.name, type: ready.mimeType }) ||
+                          isJxlImageFile({ name: ready.name, type: ready.mimeType })) ? (
+                          <AttachmentImage
+                            name={ready.name}
+                            mimeType={ready.mimeType}
+                            src={ready.previewUrl}
+                            alt=""
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <ComposerImageFallback />
+                        )
+                      }
+                    />
+                  ) : ready?.uploadedAttachmentId && ready.uploadEnvironmentId ? (
+                    <RemoteComposerImageThumbnail
+                      environmentId={ready.uploadEnvironmentId}
+                      attachmentId={ready.uploadedAttachmentId}
+                      name={ready.name}
+                      mimeType={ready.mimeType}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <ComposerImageFallback />
+                  )}
                 </button>
+              ) : composerImageNeedsReattach(ready) ? (
+                <ComposerImageFallback />
               ) : (
                 <ComposerImageFallback />
               )}
@@ -653,7 +713,7 @@ export function ComposerRestingImagePreviews({
             if (preview) onExpandImage(preview);
           }}
         >
-          {image.previewUrl ? (
+          {image.previewUrl && image.file !== null ? (
             <ComposerImageThumbnail
               file={image.file}
               alt=""
@@ -677,6 +737,14 @@ export function ComposerRestingImagePreviews({
                   />
                 )
               }
+            />
+          ) : image.uploadedAttachmentId && image.uploadEnvironmentId ? (
+            <RemoteComposerImageThumbnail
+              environmentId={image.uploadEnvironmentId}
+              attachmentId={image.uploadedAttachmentId}
+              name={image.name}
+              mimeType={image.mimeType}
+              className="size-full object-cover"
             />
           ) : (
             <PierreEntryIcon

@@ -131,6 +131,8 @@ def reconcile(base, spec):
         if source.is_relative_to("/nix/store") or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o027:
             raise SystemExit("Canicode: settingsFile must be private and outside the Nix store")
         spec["settings"] = merge(spec["settings"], load(source, dict))
+        # The mobile compatibility flag belongs to the server, not settingsFile.
+        spec["settings"].pop("githubStarPromptDismissed", None)
 
     state = base / "userdata"
     themes = state / "themes"
@@ -193,6 +195,12 @@ def reconcile(base, spec):
                 if stamp_mode:
                     patch["defaultAppearanceSetAt"] = now
         value = patch if path.parent == themes else merge(current, patch)
+        # Both settingsFile and existing user files bypass the Nix option filter.
+        if path.parent != themes and isinstance(value, dict):
+            for key in spec["retiredSettings"]:
+                if path == settings and key == "githubStarPromptDismissed":
+                    continue
+                value.pop(key, None)
         if current is None or info.st_mode & 0o077 or json.dumps(current) != json.dumps(value):
             pending[path] = (json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
     if spec["themes"]:

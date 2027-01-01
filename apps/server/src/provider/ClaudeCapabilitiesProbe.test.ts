@@ -263,7 +263,8 @@ it.live(
         environment: [],
         enabled: true,
         config: yield* decodeClaudeSettings({
-          binaryPath: "claude",
+          // A real executable keeps this provenance test independent of the host PATH.
+          binaryPath: process.execPath,
           homePath: claudeHome,
           launchArgs: "--settings ./custom-settings.json",
         }),

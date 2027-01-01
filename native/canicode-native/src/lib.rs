@@ -5,10 +5,13 @@ mod hard_delete_thread;
 pub mod ipc;
 pub mod orchestration;
 pub mod pairing;
+pub mod paperclip_lib;
 pub mod peer_mesh;
 pub mod policy;
 pub mod provider;
 pub mod process_monitor;
+#[cfg(unix)]
+pub mod product_home;
 pub mod pty;
 #[cfg(unix)]
 mod pty_tree;

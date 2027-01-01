@@ -538,7 +538,9 @@ function SnoozeMenuButton(props: {
 type SortableThreadRowBag = Pick<
   ReturnType<typeof useSortable>,
   "listeners" | "setNodeRef" | "transform" | "transition" | "isDragging"
->;
+> & {
+  readonly isGroupDragSource?: boolean | undefined;
+};
 
 export const draftSurfaceClassName = "bg-warning/4 hover:bg-warning/8";
 export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
@@ -573,9 +575,10 @@ export function SortableThreadRow(
     sortableId: string;
     sortableDisabled: boolean;
     contextDrag: boolean;
+    groupDragActive?: boolean | undefined;
   },
 ) {
-  const { sortableId, sortableDisabled, contextDrag, ...rowProps } = props;
+  const { sortableId, sortableDisabled, contextDrag, groupDragActive, ...rowProps } = props;
   const canOperateThread = useEnvironmentScope(
     rowProps.thread.environmentId,
     AuthOrchestrationOperateScope,
@@ -593,9 +596,11 @@ export function SortableThreadRow(
   const bag = {
     listeners,
     setNodeRef,
-    transform: contextDrag ? null : transform,
-    transition: contextDrag && isDragging ? "transform 150ms ease-out" : transition,
-    isDragging: isDragging && !contextDrag,
+    transform: contextDrag || (groupDragActive && isDragging) ? null : transform,
+    transition:
+      (contextDrag || groupDragActive) && isDragging ? "transform 150ms ease-out" : transition,
+    isDragging: isDragging && !contextDrag && !groupDragActive,
+    isGroupDragSource: isDragging && groupDragActive === true,
   };
   // The sidebar arranges rows from quiet shells, which hold still while a
   // thread streams; reading the live shell here re-renders only this row.
@@ -724,6 +729,9 @@ type SidebarThreadRowProps = {
   onUnpin: (threadRef: ScopedThreadRef) => void;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
+  grouped?: boolean | undefined;
+  isGroupDropTarget?: boolean | undefined;
+  groupDropLabel?: string | null | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
   preview?: boolean | undefined;
 };
@@ -1175,6 +1183,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       "opacity-70 transition-opacity hover:opacity-100 focus-within:opacity-100 motion-reduce:transition-none",
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
+    props.isGroupDropTarget &&
+      "bg-primary/10 ring-2 ring-inset ring-primary/70 hover:bg-primary/10",
+    props.sortable?.isGroupDragSource && "opacity-40",
     props.sortable?.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
@@ -1746,11 +1757,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     return (
       <li
         data-thread-item={threadKey}
+        data-thread-group-id={thread.group?.id ?? undefined}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
         className={cn(
           "list-none [content-visibility:auto] [contain-intrinsic-size:auto_--spacing(9)]",
           metaLine !== null && multiline && "[contain-intrinsic-size:auto_--spacing(13.5)]",
+          props.grouped && "ml-2.5 border-l border-sidebar-border/70 pl-2",
           sortable?.isDragging && "relative z-20",
         )}
       >
@@ -1815,6 +1828,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
                 <T>Regenerating title</T>
+              </span>
+            ) : null}
+            {props.isGroupDropTarget ? (
+              <span
+                role="status"
+                className="pointer-events-none ml-auto inline-flex h-5 shrink-0 items-center rounded-sm border border-primary/40 bg-primary/15 px-1.5 text-2xs font-medium text-primary"
+              >
+                {props.groupDropLabel ?? gt`Drop to group`}
               </span>
             ) : null}
             {sortable?.isDragging ? (
@@ -1992,12 +2013,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   return (
     <li
       data-thread-item={threadKey}
+      data-thread-group-id={thread.group?.id ?? undefined}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
+        props.grouped && "ml-2.5 border-l border-sidebar-border/70 pl-2",
         sortable?.isDragging && "relative z-20",
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
@@ -2036,6 +2059,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           )}
           style={{ "--sidebar-card-height": cardHeight } as CSSProperties}
         >
+          {props.isGroupDropTarget ? (
+            <span
+              role="status"
+              className="pointer-events-none absolute top-1.5 right-2 z-20 inline-flex h-5 items-center rounded-sm border border-primary/40 bg-primary/15 px-1.5 text-2xs font-medium text-primary"
+            >
+              {props.groupDropLabel ?? gt`Drop to group`}
+            </span>
+          ) : null}
           <div
             className={cn(
               "flex min-w-0 gap-1.5",

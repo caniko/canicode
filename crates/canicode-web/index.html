@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>Canicode</title>
+<style>
+:root {color-scheme:dark;--bg:#14171b;--surface:#202429;--ink:#f2f4f4;--dim:#a3b0bb;--accent:#70dec6;--line:#36404a;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+*{box-sizing:border-box;min-width:0}body,h1,h2,h3,p,pre{margin:0}button,input,textarea,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:7px;background:var(--surface);padding:.55rem .8rem;max-width:100%}button,summary{cursor:pointer}button{font-size:.92rem;font-weight:550;transition:background .12s ease-out}button:disabled{opacity:.54;cursor:not-allowed}button:hover:enabled,.selected{background:color-mix(in srgb,var(--accent) 15%,var(--surface))}button.primary{background:var(--accent);color:var(--bg);border-color:transparent}button.primary:hover:enabled{background:color-mix(in srgb,var(--accent) 85%,var(--ink))}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,:focus-visible{outline:2px solid var(--accent);outline-offset:2px}h1,h2,h3{line-height:1.3;letter-spacing:-.02em}h1,h2{font-size:1.12rem;flex:1}h3{font-size:1rem;margin:1rem 0 .4rem}small,p,.dim{color:var(--dim)}.light{color-scheme:light;--bg:#fcfcfc;--ink:#16252a;--surface:#eff3f5;--dim:#495968;--accent:#096252;--line:#cbd2d5}
+.shell{height:100dvh;background:var(--bg);color:var(--ink);display:grid;grid-template-columns:clamp(210px,21vw,320px) minmax(0,1fr);overflow:hidden}nav,main{display:flex;flex-direction:column;min-height:0}nav{background:var(--surface);border-right:1px solid var(--line);padding:16px 12px;gap:8px}nav h2{padding:.35rem .7rem}nav h2:before{content:'›_';font:700 1.15rem monospace;color:var(--accent);margin-right:.6rem}nav button,.command{display:block;width:100%;text-align:left;border-color:transparent;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}nav .env,.project{color:var(--dim);font-size:.86rem}.project{margin-top:1rem}nav input{margin-top:.7rem;background:var(--bg)}.scroll{overflow:auto;min-height:0;overscroll-behavior:contain}.rail{flex:1;padding:4px}header,.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{padding:12px 20px;border-bottom:1px solid var(--line)}header h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mobile{display:none}.find{padding:8px 18px}.find input{flex:1}.timeline{flex:1;padding:1.2rem max(20px,calc((100% - 810px)/2));overflow-wrap:anywhere;scroll-padding:16px}.empty{padding:10vh 0}.empty h2,.pair h1{font-size:1.6rem;margin-bottom:.6rem}article{padding:18px 4px}article+article{border-top:1px solid var(--line)}article>strong{display:inline-block;margin-bottom:.5rem}.user,.active,code b,.selected{color:var(--accent)}.line,pre{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.5em}.line{line-height:1.7}.math{font:italic 1.1rem Georgia,serif}pre,code,.split textarea,.screen,#pty{font:14px/1.55 ui-monospace,monospace}pre,code{background:var(--surface);border-radius:6px;padding:.18em .32em}pre{padding:12px;margin:8px 0;overflow:auto}pre code{padding:0}svg{max-height:350px}.hit,.critical{border-left:3px solid var(--accent);padding-left:12px}.composer{width:min(calc(100% - 36px),850px);margin:10px auto 22px;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}.composer:focus-within{border-color:var(--accent)}.composer textarea{background:transparent;resize:vertical;min-height:82px;max-height:35vh;display:block;width:100%;border:0;outline:none;padding:6px}.composer .tools{margin-top:8px}.tools span{color:var(--dim);font-size:.84rem}.preview,#send{margin-left:auto}.preview+#send{margin-left:0}.preview button:disabled{pointer-events:none}.preview:focus:after{content:attr(title);display:block}.alert{position:relative;z-index:2;background:#492523;color:#fff4ed;padding:8px 20px;overflow-wrap:anywhere}.alert button{background:#492523;margin-left:12px}.pair{max-width:480px;padding:32px;margin:14vh auto;gap:16px}label,dialog input:not([type=checkbox]){display:block;margin:10px 0}.pair input{width:100%;margin-bottom:16px}dialog{background:var(--bg);color:var(--ink);width:min(720px,94vw);max-height:90dvh;border:1px solid var(--line);border-radius:12px;padding:20px;overflow-wrap:anywhere}dialog::backdrop{background:#070c127d}dialog header{padding:0 0 12px;margin-bottom:12px}dialog button{margin:3px}.screen{min-height:18rem;white-space:pre;background:#0e1014;color:#edf2f8}#pty{width:100%}dialog:has(#pty){width:min(94vw,850px)}.studio{padding:20px;overflow-wrap:anywhere}.studio>.tools{margin-bottom:12px}.split{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0;height:55vh}.split textarea{resize:none;tab-size:2}details{padding:10px 6px;border-bottom:1px solid var(--line)}.diagnostic{display:block;width:100%;margin:4px 0;text-align:left}.runs{padding:16px;background:var(--surface)}.runs button{margin:4px}
+nav h2{flex:none}
+.runs{position:fixed;inset:64px 0 0 auto;width:min(470px,100%);overflow:auto;border-left:1px solid var(--line);box-shadow:-8px 8px 30px #0004}
+.runs>button:first-child{float:right}
+.studio{flex:1}
+.split{grid-template-rows:minmax(0,1fr)}
+.preview:focus:after{position:absolute;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:.4rem;bottom:100%;border-radius:5px}
+.preview{position:relative}
+.fraction{display:inline-grid;text-align:center;vertical-align:middle;line-height:1.35;padding:0 .2em}
+.fraction>span:first-child{border-bottom:1px solid currentColor}
+.radicand{border-top:1px solid currentColor}
+.math-text{font-style:normal}
+.equation{padding:1em;text-align:center}
+@media(max-width:760px){.shell{grid-template-columns:100%}nav{display:none}nav.open{display:flex;position:absolute;inset:0 auto 0 0;width:78vw;z-index:3;box-shadow:0 1px 30px #0005}.mobile{display:block}header{padding:10px;gap:4px}header h1{flex-basis:100%;order:-1}button{padding:8px;font-size:.86rem}.tools{gap:4px}.composer{width:calc(100% - 20px);padding:8px;margin:6px auto 12px}.timeline,.studio{padding:12px}.split{display:flex;flex-direction:column;height:auto}.split textarea{height:35vh}.preview{margin-left:0}.find input{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<div id="startup" class="pair" role="status">
+<h1 id="startup-reason">Starting Canicode…</h1>
+<p>If this persists, enable JavaScript and WebAssembly, check your connection to this server and reload. No GPU is required.</p>
+<a href="">Reload</a>
+</div>
+<div id="main"></div>
+<script type="module" src="@bootstrap@"></script>
+</body>
+</html>

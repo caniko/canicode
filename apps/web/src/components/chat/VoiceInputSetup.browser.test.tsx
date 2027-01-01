@@ -29,7 +29,6 @@ it.each([
   {
     name: "a saved microphone",
     settings: {
-      voiceMicrophone: "",
       voiceMicrophones: [
         { kind: "device" as const, deviceId: "usb-mic-1", label: "USB Mic" },
         { kind: "default" as const },

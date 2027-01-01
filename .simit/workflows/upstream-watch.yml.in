@@ -27,10 +27,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version-file: package.json
-          package-manager-cache: false
       - name: Restore last successful checkpoint
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,15 +117,15 @@ jobs:
         id: scan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RUST_TOOLCHAIN: "@simit(rust_version)@"
         run: |
           set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           state=()
           prior="$RUNNER_TEMP/upstream-watch-state/upstream-watch-candidates.json"
-          # A v1 checkpoint advanced past unported fork history. Start v2 at the inventory pins.
-          if [[ -f "$prior" ]] && jq -e '.policyVersion == 2' "$prior" >/dev/null; then
-            state=(--state "$prior")
-          fi
-          node scripts/upstream-watch.ts --policy-version 2 --config docs/internals/upstream-watch.json "${state[@]}" \
+          if [[ -f "$prior" ]]; then state=(--state "$prior"); fi
+          cargo "+$RUST_TOOLCHAIN" run --locked -p canicode-upstream-watch --bin canicode-upstream-watch -- \
+            scan --config docs/internals/upstream-watch.json "${state[@]}" \
             --out upstream-watch-candidates.json --cache-dir "$RUNNER_TEMP/upstream-watch-cache"
       - name: Write public scan summary
         if: ${{ !cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure') }}
@@ -143,10 +139,7 @@ jobs:
             "### Canicode upstream watch",
             "",
             "- Complete: \(.scanComplete)",
-            "- Fork units: \([.candidates[] | select(.kind == "commit")] | length)",
-            "- Security and rewrite events: \([.candidates[] | select(.severity == "P0")] | length)",
-            "- Commits behind t3code/main: \(.commitsBehindMain)",
-            "- Latest stable target: \(.wave.targetTag // "none")",
+            "- Candidates: \(.candidates | length) (P0: \([.candidates[] | select(.severity == "P0")] | length), P1: \([.candidates[] | select(.severity == "P1")] | length), P2: \([.candidates[] | select(.severity == "P2")] | length))",
             "- Repository errors: \(.errors | length)"
           ' upstream-watch-candidates.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

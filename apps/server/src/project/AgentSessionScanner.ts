@@ -3225,7 +3225,7 @@ export const make = Effect.gen(function* () {
  * (including Windows drive-relative `D:dir` and root-relative `\dir` forms that `path.isAbsolute`
  * treats as absolute).
  */
-export function isCwdDependentClaudeConfigDir(value: string, isWindows: boolean): boolean {
+function isCwdDependentClaudeConfigDir(value: string, isWindows: boolean): boolean {
   const trimmed = value.trim();
   if (trimmed.length === 0) return false;
   return isWindows

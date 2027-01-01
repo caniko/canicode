@@ -9,9 +9,11 @@ export const servicePreflightCommand = Command.make("__service-preflight", {
   launcherProtocol: Flag.Int("launcher-protocol"),
 }).pipe(
   Command.unlisted,
-  Command.withHandler(({ databasePath, launcherProtocol }) =>
-    Console.log(JSON.stringify(runServicePreflight({ databasePath, launcherProtocol }))).pipe(
-      Effect.asVoid,
-    ),
-  ),
+  Command.withHandler((input) => {
+    const result = runServicePreflight(input);
+    if (result.status === "blocked" && result.exitCode !== undefined) {
+      process.exitCode = result.exitCode;
+    }
+    return Console.log(JSON.stringify(result)).pipe(Effect.asVoid);
+  }),
 );

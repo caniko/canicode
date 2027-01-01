@@ -1,7 +1,12 @@
 import { requestUrl } from "../requestUrl.ts";
 // Loopback-only hubs expose shell execution or unauthenticated actions.
 // Proxy with environment read scope for streams and operate scope for input and tuning.
-import { AuthOrchestrationReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -23,6 +28,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as DeviceService from "./DeviceService.ts";
 import { repeatStillFrame } from "./mjpegStillFrame.ts";
 
+const isThreadId = Schema.is(ThreadId);
 const ALLOWED_PATHS: ReadonlyArray<RegExp> = [
   /^\/api\/devices$/,
   /^\/vendor\/serve-sim\/api$/,
@@ -267,6 +273,68 @@ const handler = Effect.gen(function* () {
   const upstreamSearch = new URLSearchParams(url.value.search);
   upstreamSearch.delete("wsTicket");
   upstreamSearch.delete("hostId");
+  if (ready.androidShare) {
+    // Never fall back to the local hub. The panel targets the opened DeviceSession,
+    // not the stable peer id used for discovery and FIFO enrollment.
+    const [deviceId, duplicate] = upstreamSearch.getAll("device");
+    const [owner, duplicateOwner] = upstreamSearch.getAll("threadId");
+    const [lease, duplicateLease] = upstreamSearch.getAll("reservationId");
+    const denied = HttpServerResponse.text("Phone reservation required", { status: 403 });
+    if (
+      !deviceId ||
+      duplicate !== undefined ||
+      duplicateOwner !== undefined ||
+      duplicateLease !== undefined ||
+      !isThreadId(owner) ||
+      !hubPath.startsWith("/vendor/serve-emu/") ||
+      hubPath.includes("/webrtc/")
+    )
+      return denied;
+    upstreamSearch.delete("reservationId");
+    upstreamSearch.delete("threadId");
+    return yield* ready.androidShare
+      .use({ deviceId, threadId: owner }, (binding) =>
+        Effect.gen(function* () {
+          if (lease !== undefined && lease !== binding.reservation.reservationId) return denied;
+          if (hubPath === "/vendor/serve-emu/api/screenshot") {
+            const { png } = yield* devices.screenshot({
+              hostId: ready.hostId,
+              deviceId,
+              threadId: owner,
+            });
+            return HttpServerResponse.uint8Array(png, {
+              contentType: "image/png",
+              headers: { "cache-control": "no-store, no-transform" },
+            });
+          }
+          const { hub } = binding.ready;
+          upstreamSearch.set("device", binding.serial);
+          const target = `${hub.origin}${hubPath}?${upstreamSearch}`;
+          const headers =
+            hub.token === undefined ? undefined : { authorization: `Bearer ${hub.token}` };
+          if (upgrade) {
+            return yield* Effect.raceFirst(
+              proxyWebSocket(request, target.replace(/^http/, "ws"), [], headers),
+              invalidated.pipe(Effect.as(HttpServerResponse.empty())),
+            ).pipe(
+              Effect.onInterrupt(() =>
+                Effect.sync(() =>
+                  NodeHttpServerRequest.toIncomingMessage(request).socket.destroy(),
+                ),
+              ),
+            );
+          }
+          // The response body outlives the handler. Keep both revocation signals on it.
+          return yield* proxyHttp(
+            request,
+            target,
+            Effect.raceFirst(invalidated, binding.invalidated),
+            headers,
+          );
+        }),
+      )
+      .pipe(Effect.catchTags({ DeviceHostUnavailableError: () => Effect.succeed(denied) }));
+  }
   const search = upstreamSearch.size > 0 ? `?${upstreamSearch.toString()}` : "";
   const screenshotDevice = upstreamSearch.get("device");
   if (

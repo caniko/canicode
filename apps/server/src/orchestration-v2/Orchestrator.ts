@@ -7,6 +7,7 @@ import type {
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
   ServerSettings as ServerSettingsValue,
+  ThreadGroupId,
 } from "@t3tools/contracts";
 import {
   latestExecutedRun,
@@ -212,6 +213,7 @@ import {
   type OlderSettledThreadsListing,
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,
+  type ThreadGroupMemberEntry,
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
@@ -612,6 +614,9 @@ export interface OrchestratorV2Shape {
   readonly listActiveThreads: (
     projectId?: ProjectId,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, OrchestratorV2Error>;
+  readonly listThreadsByGroupId: (
+    groupId: ThreadGroupId,
+  ) => Effect.Effect<ReadonlyArray<ThreadGroupMemberEntry>, OrchestratorV2Error>;
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
   ) => Effect.Effect<OlderSettledThreadsListing, OrchestratorV2Error>;
@@ -747,6 +752,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
+    case "thread.group.set":
     case "thread.tool-overrides.set":
     case "thread.visit":
     case "thread.mark-unread":
@@ -1037,9 +1043,9 @@ const withoutChecksAnswer = ({
 }: ThreadPullRequestWatch): ThreadPullRequestWatch => watch;
 
 /**
- * Links stored before a forge's key canonicalization widened (a TanStack Source companion
- * repository) can name one pull request twice. One link stands for all of them in the first
- * one's place: a visible one if any is, keeping a watch any of them holds.
+ * Links stored before a forge's key canonicalization widened (for example, different repository
+ * spelling) can name one pull request twice. One link stands for all of them in the first one's
+ * place: a visible one if any is, keeping a watch any of them holds.
  */
 export function foldDuplicatesInto(
   existing: ThreadPullRequestLink,
@@ -4410,6 +4416,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       title: command.title,
       ...(command.threadKind ? { threadKind: command.threadKind } : {}),
       ...(command.tags?.length ? { tags: [...new Set(command.tags)] } : {}),
+      ...(command.group === undefined ? {} : { group: command.group }),
       ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,
@@ -4768,6 +4775,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.unpin"
           | "thread.pin.reorder"
           | "thread.tag.set"
+          | "thread.group.set"
           | "thread.tool-overrides.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
@@ -5615,6 +5623,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : current.filter((tag) => tag !== command.tag),
           };
         }
+        case "thread.group.set":
+          return {
+            ...thread,
+            group: command.group,
+          };
         case "thread.mark-unread": {
           // Retire the wake before rewinding the visit, preserving its settlement timer.
           const snoozeExpired =
@@ -5633,6 +5646,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ...thread,
             projectId: command.projectId,
             worktreePath: command.worktreePath,
+            ...(command.projectId !== thread.projectId ? { group: null } : {}),
             ...(workspaceChanged ? { branch: null, branchPullRequest: null, updatedAt: now } : {}),
           };
         case "thread.metadata.update": {
@@ -6171,6 +6185,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.active-reordered" as const;
         case "thread.tag.set":
           return "thread.tags-updated" as const;
+        case "thread.group.set":
+          return "thread.group-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
         case "thread.mark-unread":
@@ -18095,6 +18111,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.tag.set":
+      case "thread.group.set":
       case "thread.tool-overrides.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
@@ -19942,6 +19959,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     listActiveThreads: Effect.fn("OrchestratorV2.listActiveThreads")(function (projectId) {
       return projectionStore
         .listActiveThreads(projectId)
+        .pipe(Effect.mapError(shellProjectionError));
+    }),
+    listThreadsByGroupId: Effect.fn("OrchestratorV2.listThreadsByGroupId")(function (groupId) {
+      return projectionStore
+        .listThreadsByGroupId(groupId)
         .pipe(Effect.mapError(shellProjectionError));
     }),
     listOlderSettledThreads: Effect.fn("OrchestratorV2.listOlderSettledThreads")(function (query) {

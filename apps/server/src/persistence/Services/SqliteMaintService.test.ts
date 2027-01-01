@@ -15,7 +15,7 @@ import {
   SqliteMaintBridge,
   SqliteMaintService,
 } from "./SqliteMaintService.ts";
-import recipe from "./hard-delete-thread.json" with { type: "json" };
+import recipe from "../../../../../native/canicode-native/src/hard-delete-thread.json" with { type: "json" };
 
 const parent = ThreadId.make("privacy-parent");
 const child = "privacy-child";

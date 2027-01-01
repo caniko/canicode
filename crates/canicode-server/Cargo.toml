@@ -1,0 +1,89 @@
+[package]
+name = "canicode-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "canicode"
+path = "src/main.rs"
+
+# Core and dev-dependencies pre-declared for T10, T13, T18-T21, and T26 to avoid
+# parallel manifest merge collisions across server cutover threads.
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+canicode-native.workspace = true
+canicode-plan.workspace = true
+canicode-protocol.workspace = true
+chrono.workspace = true
+clap.workspace = true
+dirs.workspace = true
+ed25519-dalek.workspace = true
+flate2.workspace = true
+futures.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+gix.workspace = true
+globset.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ignore.workspace = true
+mime_guess.workspace = true
+notify.workspace = true
+p256.workspace = true
+portable-pty.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+sysinfo.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-stream.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+walkdir.workspace = true
+zeroize.workspace = true
+zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+socket2.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+http-body-util.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "json", "rustls-tls"] }
+tempfile.workspace = true
+tokio = { version = "1", features = ["full", "test-util"] }
+tokio-tungstenite.workspace = true
+tower.workspace = true

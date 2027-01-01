@@ -117,7 +117,14 @@ import {
   useHardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands.ts";
 import { PendingTaskRow } from "./PendingTaskRow.tsx";
-import { HomeEmptyState, ListEmptyCard, ShelfHeader, ShowMoreRow } from "./ThreadListParts.tsx";
+import {
+  HomeEmptyState,
+  ListEmptyCard,
+  ShelfHeader,
+  ShowMoreRow,
+  ThreadGroupHeader,
+} from "./ThreadListParts.tsx";
+import * as ThreadActions from "./threadListActions.ts";
 import {
   ThreadListRow,
   threadRowsEqual,
@@ -125,6 +132,8 @@ import {
   type ThreadRowData,
 } from "./ThreadListRow.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { type SyncedNewChatDraft, syncedNewChatDraftsAtom } from "../../state/composerDraftSync.ts";
+import { SyncedDraftRow } from "./SyncedDraftRow.tsx";
 
 type ShelfKind = "working" | "snoozed" | "settled";
 
@@ -140,11 +149,24 @@ type Rows = {
     readonly environmentLabel: string | null;
     readonly machine: EnvironmentMachineKind | undefined;
   };
+  syncedDraft: {
+    readonly draft: SyncedNewChatDraft;
+    readonly environmentLabel: string | null;
+    readonly machine: EnvironmentMachineKind | undefined;
+  };
   shelf: {
     readonly kind: ShelfKind;
     readonly count: number;
     readonly expanded: boolean;
     readonly onToggle: () => void;
+  };
+  threadGroup: {
+    readonly title: string | null;
+    readonly count: number;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
+    readonly onRename: () => void;
+    readonly onUngroup: () => void;
   };
   showMore: { readonly hiddenCount: number; readonly onPress: () => void };
   empty: { readonly title: string; readonly detail: string };
@@ -168,12 +190,29 @@ const renderers: ListRenderers<Rows> = {
       machine={item.data.machine}
     />
   ),
+  syncedDraft: ({ item }) => (
+    <SyncedDraftRow
+      draft={item.data.draft}
+      environmentLabel={item.data.environmentLabel}
+      machine={item.data.machine}
+    />
+  ),
   shelf: ({ item }) => (
     <ShelfHeader
       kind={item.data.kind}
       count={item.data.count}
       expanded={item.data.expanded}
       onToggle={item.data.onToggle}
+    />
+  ),
+  threadGroup: ({ item }) => (
+    <ThreadGroupHeader
+      title={item.data.title}
+      count={item.data.count}
+      expanded={item.data.expanded}
+      onToggle={item.data.onToggle}
+      onRename={item.data.onRename}
+      onUngroup={item.data.onUngroup}
     />
   ),
   showMore: ({ item }) => (
@@ -194,8 +233,16 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.showDivider === right.data.showDivider &&
     left.data.environmentLabel === right.data.environmentLabel &&
     left.data.machine === right.data.machine,
+  syncedDraft: (left, right) =>
+    left.data.draft === right.data.draft &&
+    left.data.environmentLabel === right.data.environmentLabel &&
+    left.data.machine === right.data.machine,
   shelf: (left, right) =>
     left.data.count === right.data.count && left.data.expanded === right.data.expanded,
+  threadGroup: (left, right) =>
+    left.data.title === right.data.title &&
+    left.data.count === right.data.count &&
+    left.data.expanded === right.data.expanded,
   showMore: (left, right) => left.data.hiddenCount === right.data.hiddenCount,
   empty: (left, right) =>
     left.data.title === right.data.title && left.data.detail === right.data.detail,
@@ -334,6 +381,7 @@ function ChatsContent() {
     [allThreads],
   );
   const allPendingTasks = useAtomValue(pendingTasksAtom);
+  const allSyncedDrafts = useAtomValue(syncedNewChatDraftsAtom);
   const pendingOrder = useAtomValue(pendingThreadOrderAtom);
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const workspaceState = useAtomValue(workspaceStateAtom);
@@ -585,6 +633,34 @@ function ChatsContent() {
         (foldedQuery === "" || task.title.toLocaleLowerCase().includes(foldedQuery)),
     );
   }, [allPendingTasks, environmentFilter, projectRefs, searchQuery, threadListView]);
+  const syncedDrafts = useMemo(() => {
+    if (threadListView === "paperclip") return [];
+    const registeredEnvironmentIds = new Set(environments.map((entry) => entry.environmentId));
+    const scopedProjectKeys =
+      projectRefs === null
+        ? null
+        : new Set(projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`));
+    const foldedQuery = searchQuery.toLocaleLowerCase();
+    return allSyncedDrafts.filter(
+      (draft) =>
+        registeredEnvironmentIds.has(draft.environmentId) &&
+        (environmentFilter === "all" || draft.environmentId === environmentFilter) &&
+        (scopedProjectKeys === null ||
+          scopedProjectKeys.has(`${draft.environmentId}:${draft.projectId}`)) &&
+        (foldedQuery === "" || draft.prompt.toLocaleLowerCase().includes(foldedQuery)),
+    );
+  }, [allSyncedDrafts, environmentFilter, environments, projectRefs, searchQuery, threadListView]);
+  const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleThreadGroup = useCallback((groupKey: string) => {
+    setCollapsedGroupKeys((current) => {
+      const next = new Set(current);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  }, []);
   const snoozeLabelNow = `${now.slice(0, 16)}:00.000Z`;
   const items = useMemo(
     () =>
@@ -603,6 +679,7 @@ function ChatsContent() {
         snoozeLabelNow,
         snoozeEnvironmentIds,
         moveAvailability,
+        collapsedThreadGroupKeys: collapsedGroupKeys,
         resolve: m,
       }),
     [
@@ -614,6 +691,7 @@ function ChatsContent() {
       snoozeLabelNow,
       snoozeEnvironmentIds,
       moveAvailability,
+      collapsedGroupKeys,
       m,
     ],
   );
@@ -816,6 +894,18 @@ function ChatsContent() {
         ? [{ type: "chips" as const, key: `chips:${chipsKey}`, data: { groups: chipGroups } }]
         : [];
     const listRows: ListItem<Rows>[] = [];
+    for (const draft of syncedDrafts) {
+      listRows.push({
+        type: "syncedDraft",
+        key: `synced-draft:${draft.draftId}`,
+        data: {
+          draft,
+          environmentLabel:
+            environmentCount > 1 ? (labelByEnvironmentId.get(draft.environmentId) ?? null) : null,
+          machine: machineByEnvironmentId.get(draft.environmentId),
+        },
+      });
+    }
     let includesThread = false;
     for (const entry of items) {
       if (entry.type === "v2-thread") {
@@ -824,6 +914,28 @@ function ChatsContent() {
           type: entry.item.variant === "slim" ? "threadSlim" : "thread",
           key: entry.key,
           data: { item: entry, context: contextFor(entry) },
+        });
+      } else if (entry.type === "v2-thread-group") {
+        listRows.push({
+          type: "threadGroup",
+          key: entry.key,
+          data: {
+            title: entry.title,
+            count: entry.count,
+            expanded: entry.expanded,
+            onToggle: () => toggleThreadGroup(entry.groupKey),
+            onRename: () =>
+              void ThreadActions.renameThreadGroup({
+                environmentId: entry.environmentId,
+                groupId: entry.groupId,
+                currentTitle: entry.title,
+              }),
+            onUngroup: () =>
+              void ThreadActions.ungroupThreadGroup({
+                environmentId: entry.environmentId,
+                groupId: entry.groupId,
+              }),
+          },
         });
       } else if (entry.type === "v2-pending") {
         const environmentId = entry.pendingTask.environmentId;
@@ -899,10 +1011,12 @@ function ChatsContent() {
     chipsKey,
     chipGroups,
     items,
+    syncedDrafts,
     contextFor,
     labelByEnvironmentId,
     machineByEnvironmentId,
     toggleShelf,
+    toggleThreadGroup,
     emptyTitle,
     emptyDetail,
     settledShelfExpanded,

@@ -18,6 +18,7 @@ import { useGT } from "gt-react-native";
 import { m } from "../../i18n/messages";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
+import { composerVideoPreviewSource } from "../../lib/videoPreviewSource";
 import { useServerConfigs } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
@@ -173,7 +174,7 @@ export function QuestionAttachments(props: {
         }}
         onPressPreview={setPreviewFile}
         onPressVideo={(attachment, sourceIdentifier) =>
-          setPreviewVideo({ type: "local", attachment, sourceIdentifier })
+          setPreviewVideo(composerVideoPreviewSource(attachment, environmentId, sourceIdentifier))
         }
         onPressDocument={(attachment) =>
           navigation.navigate("ThreadAttachment", {

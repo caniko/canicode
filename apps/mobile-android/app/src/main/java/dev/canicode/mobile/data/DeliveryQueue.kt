@@ -1,0 +1,127 @@
+package dev.canicode.mobile.data
+
+import android.net.Uri
+import dev.canicode.mobile.migration.PathSecurity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/** One ordered sender per socket. Only the socket's receive loop may complete requests. */
+internal class DeliveryQueue(
+    private val env: String,
+    private val repo: AppRepository,
+    private val connection: RpcConnectionHandle,
+    private val ids: AtomicLong,
+) {
+    private val pending = ConcurrentHashMap<Long, CompletableDeferred<JSONObject>>()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    fun notifyPending() { wake.trySend(Unit) }
+    fun complete(id: Long, exit: JSONObject) { pending.remove(id)?.complete(exit) }
+
+    private suspend fun call(tag: String, payload: JSONObject): JSONObject {
+        val id = ids.getAndIncrement()
+        val reply = CompletableDeferred<JSONObject>()
+        pending[id] = reply
+        try {
+            connection.send(ProjectionParser.buildRpcRequestFrame(id, tag, payload))
+            val exit = withTimeoutOrNull(30_000) { reply.await() } ?: throw IOException("No acknowledgment")
+            check(exit.getString("_tag") == "Success")
+            return exit.getJSONObject("value")
+        } finally { pending.remove(id) }
+    }
+
+    suspend fun run(refresh: suspend () -> Unit) {
+        notifyPending()
+        for (signal in wake) {
+            val deletions = repo.listTombstones().filter { it.environmentId == env }
+            for (batch in deletions.chunked(100)) {
+                try {
+                    val records = JSONArray()
+                    for (record in batch) {
+                        val obj = JSONObject(record.payloadJson)
+                        if (obj.isNull("deletedReason")) obj.put("deletedReason", obj.optString("deleteReason", "deleted"))
+                        obj.remove("deleteReason")
+                        if (obj.isNull("originClientId")) obj.put("originClientId", repo.deviceId() ?: "android")
+                        if (obj.isNull("updatedAtMs")) obj.put("updatedAtMs", record.deletedAtMs)
+                        records.put(obj.put("payload", JSONObject.NULL))
+                    }
+                    val result = call("composerDrafts.sync", JSONObject().put("records", records))
+                    val keys = result.getJSONArray("appliedKeys")
+                    val applied = (0 until keys.length()).mapTo(hashSetOf()) { keys.getString(it) }
+                    val confirmed = result.getJSONArray("records")
+                    for (record in batch) {
+                        if (record.draftKey in applied || (0 until confirmed.length()).any { i ->
+                            val winner = confirmed.getJSONObject(i)
+                            winner.optString("draftKey") == record.draftKey && winner.optString("environmentId") == env &&
+                                winner.optLong("deletedAtMs", -1) >= record.deletedAtMs
+                        }) repo.acknowledgeDeletion(record)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { break } // Leave unacknowledged records for the next sync.
+            }
+            val messages = repo.listOutboxMessages(env)
+            if (messages.isEmpty()) continue
+            val files = repo.listAttachments().associateBy { Uri.fromFile(File(it.stagedPath)).toString() }
+            val blocked = mutableSetOf<String>()
+            for (message in messages) {
+                if (message.threadId in blocked) continue
+                try {
+                    val source = JSONObject(message.payloadJson)
+                    val attachments = source.getJSONArray("attachments")
+                    val refs = JSONArray()
+                    for (i in 0 until attachments.length()) {
+                        val att = attachments.getJSONObject(i)
+                        val existing = att.optString("uploadedAttachmentId").takeIf {
+                            it.isNotBlank() && !att.isNull("uploadedAttachmentId") && att.optString("uploadEnvironmentId") == env
+                        }
+                        val ref = JSONObject().put("type", att.getString("type")).put("name", att.getString("name"))
+                            .put("mimeType", att.getString("mimeType")).put("sizeBytes", att.getLong("sizeBytes"))
+                        val id = existing ?: upload(ref, files.getValue(att.getString("fileUri"))).also {
+                            att.put("uploadedAttachmentId", it).put("uploadEnvironmentId", env)
+                            repo.persistUpload(message.messageId, source)
+                        }
+                        att.optJSONObject("source")?.let { ref.put("source", it) }
+                        refs.put(ref.put("id", id))
+                    }
+                    val command = JSONObject().put("type", "message.dispatch").put("commandId", source.getString("commandId"))
+                        .put("threadId", message.threadId).put("messageId", message.messageId).put("text", message.text)
+                        .put("attachments", refs)
+                    val mode = source.optString("dispatchMode", "auto")
+                    command.put("dispatchMode", JSONObject().put("type", if (mode == "queue") "queue_after_active" else "start_immediately"))
+                    if (mode in setOf("auto", "restart", "steer")) command.put("deliveryIntent", mode)
+                    for (field in listOf("modelSelection", "context", "consumedDraft", "freshContext")) {
+                        if (!source.isNull(field)) command.put(field, source.get(field))
+                    }
+                    val result = call("orchestration.dispatchCommand", command)
+                    check(result.getLong("sequence") >= 0)
+                    repo.removeOutboxMessage(message.messageId)
+                    refresh()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { blocked.add(message.threadId) }
+            }
+        }
+    }
+
+    private suspend fun upload(ref: JSONObject, record: StoredAttachmentRecord): String {
+        val file = PathSecurity.requireContainedRegularFile(repo.activeAttachmentsDir(), File(record.stagedPath))
+        check(file.length() == record.sizeBytes && record.sizeBytes == ref.getLong("sizeBytes"))
+        check(PathSecurity.sha256Hex(file) == record.sha256)
+        val issued = call("attachments.createUploadUrl", ref)
+        val relative = issued.getString("relativeUrl")
+        require(relative.matches(Regex("/api/attachments/upload/[A-Za-z0-9._~-]+")))
+        val request = Request.Builder().url(connection.origin().trimEnd('/') + relative)
+            .post(file.asRequestBody(ref.getString("mimeType").toMediaType())).build()
+        mobileHttp.fetch(request)
+        return issued.getString("attachmentId").also { check(it.isNotBlank()) }
+    }
+}

@@ -119,11 +119,8 @@ struct Recipe {
     merge_search_continue: RecipeStatement,
 }
 
-static RECIPE: LazyLock<serde_json::Result<Recipe>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../apps/server/src/persistence/Services/hard-delete-thread.json"
-    ))
-});
+static RECIPE: LazyLock<serde_json::Result<Recipe>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("hard-delete-thread.json")));
 
 pub(crate) fn hard_delete(input: HardDeleteThread) -> Result<HardDeleteResult> {
     let recipe = RECIPE

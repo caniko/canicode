@@ -6,5 +6,3 @@ export const allowedFor = (
   _env: Readonly<Record<string, string | undefined>>,
   _policy: ManagedPolicySummary | undefined,
 ) => false;
-
-export const layerHeadlessRelayClient = layerNoop;

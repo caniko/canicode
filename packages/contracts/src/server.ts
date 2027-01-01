@@ -923,6 +923,8 @@ export const ServerConfig = Schema.Struct({
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   autopilot: Schema.optionalKey(Schema.Boolean),
   autopilotWorkspace: Schema.optionalKey(Schema.Boolean),
+  executionPlansV1: Schema.optionalKey(Schema.Boolean),
+  executionRunsV1: Schema.optionalKey(Schema.Boolean),
   /**
    * The shell can leave idle subagent children out of snapshots (`omitIdleSubagents`), and
    * `getThreadFamily` and `getWorktreeThreadIds` serve the rows it leaves out.

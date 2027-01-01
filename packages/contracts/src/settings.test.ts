@@ -8,19 +8,33 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
-  ClientSettingsSchema,
   ClaudeSettings,
+  ClientServerSettingsPatch,
+  ClientSettingsPatch,
+  ClientSettingsSchema,
+  ClientSettingsSyncSnapshot,
+  ClientSettingsSyncUpdateInput,
   DEFAULT_SERVER_SETTINGS,
+  DEVICE_LOCAL_CLIENT_SETTING_KEYS,
+  globalIdleCompaction,
+  isSyncedClientSettingKey,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   ServerSettings,
   ServerSettingsPatch,
+  SyncedClientSettingsPatch,
+  SyncedClientSettingsSchema,
   withIdleCompaction,
 } from "./settings.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
+const decodeClientSettingsPatch = Schema.decodeSync(ClientSettingsPatch);
+const decodeClientServerSettingsPatch = Schema.decodeUnknownSync(ClientServerSettingsPatch);
+const decodeSyncSnapshot = Schema.decodeSync(ClientSettingsSyncSnapshot);
+const decodeSyncUpdate = Schema.decodeSync(ClientSettingsSyncUpdateInput);
+const decodeSyncedSettings = Schema.decodeSync(SyncedClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
@@ -158,6 +172,14 @@ describe("custom model settings", () => {
 });
 
 describe("resolveIdleCompaction", () => {
+  it.each([
+    [true, "beforeCacheExpires"],
+    [false, "onReturn"],
+    ["off", "off"],
+  ] as const)("reads the legacy compactIdleThreads value %s", (compactIdleThreads, mode) => {
+    expect(globalIdleCompaction(decodeServerSettings({ compactIdleThreads }))).toBe(mode);
+  });
+
   it("lets a Claude instance override the global default", () => {
     const settings = decodeServerSettings({
       idleCompaction: "off",
@@ -183,6 +205,69 @@ describe("resolveIdleCompaction", () => {
       expect(encoded.compactIdleThreads).toBe(mode === "beforeCacheExpires");
       expect(encoded.idleCompaction).toBe(mode);
     }
+  });
+});
+
+describe("retired client settings", () => {
+  const retired = {
+    effortDisplay: "bars",
+    htmlPreviewWidth: "wide",
+    showSkillsInSlashMenu: false,
+    confirmThreadUnpin: true,
+    confirmThreadArchive: true,
+    threadDetailsUsageEnabled: true,
+    voiceMicrophone: "old-mic",
+    pullRequestMergeMethodOverrides: { project: "squash" },
+    githubStarPromptDismissed: true,
+  };
+
+  it("excludes retired keys from client settings, patches and both sync schemas", () => {
+    for (const key of Object.keys(retired)) {
+      expect(ClientSettingsSchema.fields).not.toHaveProperty(key);
+      expect(ClientSettingsPatch.fields).not.toHaveProperty(key);
+      expect(SyncedClientSettingsSchema.fields).not.toHaveProperty(key);
+      expect(SyncedClientSettingsPatch.fields).not.toHaveProperty(key);
+      expect(DEVICE_LOCAL_CLIENT_SETTING_KEYS).not.toContain(key);
+      expect(isSyncedClientSettingKey(key)).toBe(false);
+    }
+    expect(isSyncedClientSettingKey("unknownSetting")).toBe(false);
+    expect(isSyncedClientSettingKey("threadDetailsItems")).toBe(true);
+    expect(isSyncedClientSettingKey("confirmQuit")).toBe(false);
+  });
+
+  it("drops excess keys before defaulting snapshots and keeps patches sparse", () => {
+    const active = { threadDetailsItems: { usage: false } };
+    const input = { ...retired, unknownSetting: true, ...active };
+    expect(decodeClientSettings(retired)).toStrictEqual(decodeClientSettings({}));
+    expect(decodeClientSettings(input)).toStrictEqual(decodeClientSettings(active));
+    expect(decodeClientSettingsPatch(input)).toStrictEqual(active);
+
+    const snapshot = decodeSyncSnapshot({
+      settings: input,
+      seeded: true,
+    });
+    expect(snapshot.settings).toStrictEqual(decodeSyncedSettings(active));
+    const update = decodeSyncUpdate({ patch: input });
+    expect(update.patch).toStrictEqual(active);
+  });
+
+  it("still validates the ordered microphones when a legacy microphone is present", () => {
+    const voiceMicrophones = [
+      { kind: "device", deviceId: "new-mic", label: "Desk" },
+      { kind: "default" },
+    ];
+    expect(decodeClientSettings({ ...retired, voiceMicrophones }).voiceMicrophones).toEqual(
+      voiceMicrophones,
+    );
+    expect(() => decodeClientSettings({ ...retired, voiceMicrophones: "old-mic" })).toThrow();
+  });
+
+  it("keeps the GitHub dismissal on server snapshots but not writable patches", () => {
+    const dismissed = { githubStarPromptDismissed: true };
+    expect(decodeServerSettings({}).githubStarPromptDismissed).toBe(false);
+    expect(encodeServerSettings(decodeServerSettings(dismissed))).toMatchObject(dismissed);
+    expect(decodeServerSettingsPatch(dismissed)).toStrictEqual({});
+    expect(decodeClientServerSettingsPatch(dismissed)).toStrictEqual({});
   });
 });
 

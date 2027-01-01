@@ -1703,6 +1703,22 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (currentProjectEnvironmentId !== null && currentProjectId !== null) {
+    actionItems.push({
+      kind: "action",
+      value: "action:execution-plans",
+      searchTerms: ["execution", "plans", "preview"],
+      title: gt`Execution plans…`,
+      icon: <ScrollTextIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({
+          to: "/execution-plans",
+          search: { env: currentProjectEnvironmentId, project: currentProjectId },
+        });
+      },
+    });
+  }
+
   if (
     currentProjectEnvironmentId !== null &&
     currentProjectId !== null &&
