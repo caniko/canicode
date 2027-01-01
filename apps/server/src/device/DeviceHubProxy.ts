@@ -269,6 +269,10 @@ const handler = Effect.gen(function* () {
   if (!ready) {
     return HttpServerResponse.text("Device hub is not running", { status: 503 });
   }
+  const disconnected = ready.devices.disconnected;
+  const invalidated = disconnected
+    ? Effect.raceFirst(sessionEnded, awaitDisconnect(disconnected))
+    : sessionEnded;
   // Consume the auth ticket here; never forward it to the hub.
   const upstreamSearch = new URLSearchParams(url.value.search);
   upstreamSearch.delete("wsTicket");
@@ -352,11 +356,7 @@ const handler = Effect.gen(function* () {
   if (routed === null) {
     return HttpServerResponse.text("Not Found", { status: 404 });
   }
-  const disconnected = ready.devices.disconnected;
   if (disconnected?.aborted) return HttpServerResponse.empty({ status: 503 });
-  const invalidated = disconnected
-    ? Effect.raceFirst(sessionEnded, awaitDisconnect(disconnected))
-    : sessionEnded;
   const upstreamUrl = routed?.url ?? `${ready.hub.origin}${hubPath}${search}`;
   const upstreamHeaders =
     routed?.headers ??
