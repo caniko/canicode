@@ -59,7 +59,12 @@ function run<A, E>(test: Effect.Effect<A, E, Effect.Services<ReturnType<typeof m
 function cli() {
   const held = new Map<string, NodeStream.PassThrough>();
   const released = Promise.withResolvers<string>();
-  const inventories: { hostId: string; complete: boolean; devices: MobileRoute["row"][] }[] = [];
+  const inventories: {
+    hostId: string;
+    revision: number;
+    complete: boolean;
+    devices: MobileRoute["row"][];
+  }[] = [];
   const calls: string[][] = [];
   const events: string[] = [];
   const start: NonNullable<Parameters<typeof makeFragpipe>[1]> = (path, args, { cwd }) => {
@@ -597,7 +602,8 @@ it.live("keeps the active screenshot target when an older session disconnects", 
   ),
 );
 
-it.live("keeps Android inventory valid across an interleaved local x86Sim open", () =>
+// The test clock stays frozen while both platforms ask for a decision.
+it.effect("advances host revisions across interleaved Android and x86Sim opens in one ms", () =>
   run(
     Effect.gen(function* () {
       const simulator = machine("x86sim:local", "ios");
@@ -635,6 +641,9 @@ it.live("keeps Android inventory valid across an interleaved local x86Sim open",
         ],
         { concurrency: 2 },
       );
+      const [androidInventory, iosInventory] = f.inventories;
+      expect(iosInventory!.hostId).toBe(androidInventory!.hostId);
+      expect(iosInventory!.revision).toBeGreaterThan(androidInventory!.revision);
       expect(android.device.id).toBe("emulator-5562");
       expect(ios.device.id).toBe(udid);
       expect(f.held.size).toBe(2);

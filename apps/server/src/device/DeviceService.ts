@@ -1549,7 +1549,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       );
     });
 
-  const revisions = new Map<string, { fingerprint: string; revision: number }>();
+  type HostRevisions = { latest: number } & Partial<
+    Record<DevicePlatform, { fingerprint: string; changedAt: number }>
+  >;
+  const revisions = new Map<string, HostRevisions>();
   const snapshot = Effect.fn("DeviceService.mobileInventory")(function* (
     ready: DeviceAgentReadiness,
     hostId: string,
@@ -1587,15 +1590,23 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       devices,
       routes.map((route) => route.transportId),
     ]);
-    const inventoryKey = `${platform}:${hostId}`;
-    const previous = revisions.get(inventoryKey);
-    const revision =
-      previous?.fingerprint === fingerprint
-        ? previous.revision
-        : Math.max(yield* Clock.currentTimeMillis, (previous?.revision ?? 0) + 1);
-    revisions.set(inventoryKey, { fingerprint, revision });
+    // Wire revisions belong to the host, but an interleaved iOS selection must
+    // not invalidate an unchanged Android decision while it acquires a lease.
+    const now = yield* Clock.currentTimeMillis;
+    let host = revisions.get(hostId);
+    if (!host) {
+      host = { latest: 0 };
+      revisions.set(hostId, host);
+    }
+    const revision = Math.max(now, host.latest + 1);
+    host.latest = revision;
+    let version = host[platform];
+    if (version?.fingerprint !== fingerprint) {
+      version = { fingerprint, changedAt: revision };
+      host[platform] = version;
+    }
     const inventory: Inventory = { schema: 1, hostId, revision, complete, devices };
-    return { inventory, routes };
+    return { inventory, routes, changedAt: version.changedAt };
   });
 
   const retire = (binding: MobileBinding, lost: boolean) =>
@@ -1693,7 +1704,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           const route = fresh.routes.find(({ row }) => row.id === meta.deviceId);
           if (fresh.inventory.devices.some((row) => row.resourceId === resourceId && row.busy))
             return yield* mobileFailure("device_busy");
-          if (!route || fresh.inventory.revision !== meta.revision)
+          if (!route || fresh.changedAt !== first.changedAt)
             return yield* mobileFailure("device_disconnected");
           const ids = new Set<string>();
           const otherPhones =
