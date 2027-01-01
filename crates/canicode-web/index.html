@@ -22,6 +22,11 @@ nav h2{flex:none}
 .radicand{border-top:1px solid currentColor}
 .math-text{font-style:normal}
 .equation{padding:1em;text-align:center}
+.question{display:grid;gap:6px;border:0;padding:0;margin:12px 0;overflow-wrap:anywhere}
+.question legend{padding:0 0 6px;font-weight:600;max-width:100%}
+.question button{text-align:left;white-space:normal}
+.question button[aria-pressed=true]{border-color:var(--accent)}
+.question small{display:block;color:var(--dim)}
 @media(max-width:760px){.shell{grid-template-columns:100%}nav{display:none}nav.open{display:flex;position:absolute;inset:0 auto 0 0;width:78vw;z-index:3;box-shadow:0 1px 30px #0005}.mobile{display:block}header{padding:10px;gap:4px}header h1{flex-basis:100%;order:-1}button{padding:8px;font-size:.86rem}.tools{gap:4px}.composer{width:calc(100% - 20px);padding:8px;margin:6px auto 12px}.timeline,.studio{padding:12px}.split{display:flex;flex-direction:column;height:auto}.split textarea{height:35vh}.preview{margin-left:0}.find input{flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){button{transition:none}}
 </style>

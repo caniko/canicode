@@ -144,7 +144,7 @@ pub fn Timeline()->Element{
 }
 #[component]
 fn WorkItem(item:Value)->Element{
-    let a=use_context::<App>();let mut answer=use_signal(String::new);
+    let a=use_context::<App>();
     let id=item.get("requestId").unwrap_or(&item["id"]).clone();let kind=text(&item,"type");
     let request=if kind.is_empty(){text(&item,"kind")}else{kind};
     let title=match request{"subagent"=>a.tr(Msg::SubagentsPanelTitle),"todo_list"=>a.tr(Msg::TasksPanelTitle),_=>request};
@@ -158,11 +158,107 @@ fn WorkItem(item:Value)->Element{
     rsx!{article{details{summary{"{title} · {text(&item,\"status\")}"}pre{"{data}"}}
         if operate && !matches!(text(&item,"status"),"completed"|"resolved"|"cancelled"){
             if kind=="approval_request" {button{onclick:move |_|accept("accept",None),"Approve once"}button{onclick:move |_|decline("decline",None),"Decline"}}
-            if kind=="user_input_request" && !text(&item["questions"][0],"id").is_empty() {input{aria_label:"Answer",oninput:move |e|answer.set(e.value())}
-                {let question=text(&item["questions"][0],"id").to_owned();rsx!{button{onclick:move |_|respond("",Some(json!({(question.clone()):answer()}))),"Answer"}}}}
+            if kind=="user_input_request" && !list(&item["questions"]).is_empty() {
+                Questions { questions:item["questions"].clone(), onanswer:move |answers| respond("",Some(answers)) }
+            }
         }
     }}
 }
+
+fn answered(question: &Value, answer: Option<&Value>) -> bool {
+    let required = question["required"] != false;
+    match answer {
+        Some(Value::Array(values)) if !values.is_empty() => {
+            values.len() as u64 >= question["minSelections"].as_u64().unwrap_or(1)
+        }
+        Some(Value::String(value)) => {
+            !value.trim().is_empty() || question["initialAnswer"].is_string() || !required
+                || list(&question["options"]).iter().any(|option| option["value"] == *value)
+        }
+        _ => !required || (question["multiSelect"] == true && question["required"] != true),
+    }
+}
+
+#[component]
+fn Questions(questions: Value, onanswer: EventHandler<Value>) -> Element {
+    let mut answers = use_signal(|| {
+        let mut initial = serde_json::Map::new();
+        for q in list(&questions) {
+            if let Some(value) = q.get("initialAnswer") {
+                initial.insert(text(q, "id").into(), value.clone());
+            } else if q["multiSelect"] == true {
+                initial.insert(text(q, "id").into(), Value::Array(Vec::new()));
+            }
+        }
+        initial
+    });
+    let ready = list(&questions).iter().all(|q| answered(q, answers.read().get(text(q, "id"))));
+    rsx! {
+        for q in list(&questions) {{
+            let id = text(q, "id").to_owned();
+            let multi = q["multiSelect"] == true;
+            let options = list(&q["options"]);
+            let custom = q["allowCustomAnswer"] != false
+                && !(multi && q["required"] == true && q["minSelections"].is_number());
+            let current = answers.read();
+            let value = current.get(&id).unwrap_or(&Value::Null);
+            let selected = |opt: &Value| opt.get("value").unwrap_or(&opt["label"]) == value;
+            let typed = if options.iter().any(selected) { "" } else { value.as_str().unwrap_or_default() };
+            rsx! {
+                fieldset { key: "{id}", class: "question",
+                    legend { {text(q, "question")} }
+                    if multi && let Some(n) = q["minSelections"].as_u64() {
+                        small { "Select at least {n}" }
+                    }
+                    for option in options {{
+                        let label = text(option, "label");
+                        let choice = option["value"].as_str().unwrap_or(label).to_owned();
+                        let active = if multi { list(value).iter().any(|v| v == &choice) } else { selected(option) };
+                        let key = id.clone();
+                        rsx! {
+                            button {
+                                class: if active { "selected" },
+                                aria_pressed: "{active}",
+                                onclick: move |_| {
+                                    let mut drafts = answers.write();
+                                    if multi {
+                                        let entry = drafts.entry(key.clone()).or_insert(Value::Null);
+                                        if let Value::Array(values) = entry {
+                                            if active { values.retain(|v| v != &choice); }
+                                            else { values.push(Value::String(choice.clone())); }
+                                        } else {
+                                            *entry = json!([choice]);
+                                        }
+                                    } else if active {
+                                        drafts.remove(&key);
+                                    } else {
+                                        drafts.insert(key.clone(), Value::String(choice.clone()));
+                                    }
+                                },
+                                "{label}"
+                                if !text(option, "description").is_empty() { small { {text(option, "description")} } }
+                            }
+                        }
+                    }}
+                    if custom {
+                        input {
+                            aria_label: text(q, "question"),
+                            placeholder: if options.is_empty() { "Answer" } else { "Other answer" },
+                            value: typed,
+                            oninput: move |e| {
+                                answers.write().insert(id.clone(), Value::String(e.value()));
+                            },
+                        }
+                    }
+                }
+            }
+        }}
+        button { class:"primary", disabled: !ready, onclick: move |_| {
+            onanswer.call(Value::Object(answers.peek().clone()));
+        }, "Answer" }
+    }
+}
+
 fn inline(line:&str)->Element{
     rsx!{for (i,part) in line.split('`').enumerate(){if i%2==1{code{"{part}"}}else{
         for (n,span) in part.split("**").enumerate(){if n%2==1{strong{"{span}"}}else{

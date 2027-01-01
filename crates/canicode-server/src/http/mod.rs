@@ -737,6 +737,34 @@ mod tests {
         assert_eq!(ok_up.status(), StatusCode::NO_CONTENT);
         assert_eq!(ok_up.headers().get("vary").unwrap(), "Origin");
 
+        use base64::Engine;
+        let jxl = base64::engine::general_purpose::STANDARD
+            .decode("/woAcLASCAgQAGAASxKlQoUkloGNGwAMAA6eDwDKxT9jRswX")
+            .unwrap();
+        let image = assets
+            .issue_attachment_upload_url(
+                Some("normalized-image"), "photo.JXL", "image/jxl", jxl.len() as u64,
+            )
+            .unwrap();
+        let post = |bytes| {
+            app.clone().oneshot(
+                Request::post(&image.relative_url).body(Body::from(bytes)).unwrap(),
+            )
+        };
+        let invalid = post(vec![0u8; jxl.len()]).await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert!(assets.resolve_attachment_path(&image.attachment_id).is_none());
+        let normalized = post(jxl).await.unwrap();
+        assert_eq!(normalized.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(normalized.into_body(), 4096).await.unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let png = std::fs::read(assets.resolve_attachment_path(&image.attachment_id).unwrap()).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(result["attachment"], serde_json::json!({
+            "type": "image", "id": image.attachment_id, "name": "photo.png",
+            "mimeType": "image/png", "sizeBytes": png.len()
+        }));
+
         // 3. Signed asset download (generic file defaults to download + sandbox CSP) + Range + forged rejection
         let asset_url = assets
             .issue_attachment_asset_url(&upload.attachment_id, Some("note.txt"), Some("text/plain"), None)

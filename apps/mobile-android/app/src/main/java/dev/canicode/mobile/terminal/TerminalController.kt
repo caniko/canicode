@@ -80,12 +80,15 @@ class TerminalController(
         onGeometry(cols, rows, false)
     }
 
-    suspend fun sendText(text: String) {
+    suspend fun sendLine(text: String) {
         val active = session ?: return
-        val encoded = active.encodePaste(text)
-        if (encoded.isNotEmpty()) {
+        if (text.isNotEmpty()) {
+            val encoded = active.encodePaste(text)
+            if (encoded.isEmpty() || session !== active) return
             onPtyWrite(encoded)
         }
+        // Readline treats Enter inside bracketed paste as a literal newline.
+        if (session === active) sendRawControl("\r")
     }
 
     suspend fun sendKey(

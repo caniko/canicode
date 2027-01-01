@@ -66,10 +66,12 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
+jxl-oxide = { version = "0.12.6", default-features = false }
 mime_guess = "2"
 nix = { version = "0.31", features = ["fs", "net", "process", "signal", "user"] }
 notify = "8"
 p256 = { version = "0.13", features = ["ecdsa", "jwk", "pem"] }
+png = "0.18"
 portable-pty = "0.9"
 rand = "0.8"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }

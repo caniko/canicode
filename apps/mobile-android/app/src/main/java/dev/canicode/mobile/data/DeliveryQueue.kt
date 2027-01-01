@@ -41,8 +41,9 @@ internal class DeliveryQueue(
     }
 
     suspend fun run(refresh: suspend () -> Unit) {
-        notifyPending()
-        for (signal in wake) {
+        var retries = 0
+        while (true) {
+            var retry = false
             val deletions = repo.listTombstones().filter { it.environmentId == env }
             for (batch in deletions.chunked(100)) {
                 try {
@@ -60,24 +61,30 @@ internal class DeliveryQueue(
                     val applied = (0 until keys.length()).mapTo(hashSetOf()) { keys.getString(it) }
                     val confirmed = result.getJSONArray("records")
                     for (record in batch) {
-                        if (record.draftKey in applied || (0 until confirmed.length()).any { i ->
+                        val acknowledged = record.draftKey in applied || (0 until confirmed.length()).any { i ->
                             val winner = confirmed.getJSONObject(i)
                             winner.optString("draftKey") == record.draftKey && winner.optString("environmentId") == env &&
                                 winner.optLong("deletedAtMs", -1) >= record.deletedAtMs
-                        }) repo.acknowledgeDeletion(record)
+                        }
+                        if (acknowledged) repo.acknowledgeDeletion(record) else retry = true
                     }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { break } // Leave unacknowledged records for the next sync.
+                catch (_: Exception) {
+                    retry = true
+                    break
+                }
             }
             val messages = repo.listOutboxMessages(env)
-            if (messages.isEmpty()) continue
-            val files = repo.listAttachments().associateBy { Uri.fromFile(File(it.stagedPath)).toString() }
+            val files = if (messages.any { it.attachmentCount > 0 }) {
+                repo.listAttachments().associateBy { Uri.fromFile(File(it.stagedPath)).toString() }
+            } else emptyMap()
             val blocked = mutableSetOf<String>()
             for (message in messages) {
                 if (message.threadId in blocked) continue
                 try {
                     val source = JSONObject(message.payloadJson)
-                    val attachments = source.getJSONArray("attachments")
+                    // A text-only send can be queued before a draft has been saved.
+                    val attachments = if (source.has("attachments")) source.getJSONArray("attachments") else JSONArray()
                     val refs = JSONArray()
                     for (i in 0 until attachments.length()) {
                         val att = attachments.getJSONObject(i)
@@ -109,6 +116,13 @@ internal class DeliveryQueue(
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { blocked.add(message.threadId) }
             }
+            if ((retry || blocked.isNotEmpty()) && retries < 6) {
+                val delayMs = 1_000L shl retries++
+                if (withTimeoutOrNull(delayMs) { wake.receive() } == null) continue
+            } else {
+                wake.receive()
+            }
+            retries = 0
         }
     }
 

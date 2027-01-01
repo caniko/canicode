@@ -17,6 +17,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use canicode_protocol::composer_draft::PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -48,6 +49,8 @@ pub enum AssetError {
     SecretStore(#[from] SecretStoreError),
     #[error("invalid upload request: {0}")]
     InvalidRequest(String),
+    #[error("normalized image exceeds the size limit")]
+    ImageTooLarge,
     #[error("asset not found")]
     NotFound,
     #[error("invalid or expired asset token")]
@@ -169,6 +172,9 @@ impl AssetService {
                 "unsupported attachment upload type `{kind}`"
             )));
         }
+        if kind == "normalized-image" && mime_type != "image/jxl" {
+            return Err(AssetError::InvalidRequest("expected image/jxl".into()));
+        }
 
         let ext = if kind == "file" {
             Some(attachment_file_extension(name))
@@ -184,7 +190,11 @@ impl AssetService {
             kind: "attachment-upload".to_string(),
             upload_type: kind.to_string(),
             attachment_id: attachment_id.clone(),
-            name: name.to_string(),
+            name: if kind == "normalized-image" {
+                normalized_png_name(name)
+            } else {
+                name.to_string()
+            },
             mime_type: mime_type.to_string(),
             size_bytes,
             expires_at,
@@ -220,12 +230,12 @@ impl AssetService {
         Ok(claims)
     }
 
-    /// Atomically stores an uploaded attachment payload after checking exact `size_bytes`.
+    /// Returns the published size, which differs from the signed input size after normalization.
     pub fn store_attachment_upload(
         &self,
         claims: &AttachmentUploadClaims,
         bytes: &[u8],
-    ) -> Result<PathBuf, AssetError> {
+    ) -> Result<u64, AssetError> {
         if bytes.len() as u64 != claims.size_bytes {
             return Err(AssetError::InvalidRequest(format!(
                 "Body was {} bytes, expected {}.",
@@ -233,6 +243,13 @@ impl AssetService {
                 claims.size_bytes
             )));
         }
+        let png;
+        let bytes = if claims.upload_type == "normalized-image" {
+            png = normalize_jxl(bytes)?;
+            png.as_slice()
+        } else {
+            bytes
+        };
         let ext = match claims.upload_type.as_str() {
             "normalized-image" => ".png".to_string(),
             "file" => parse_attachment_id_extension(&claims.attachment_id)
@@ -270,7 +287,7 @@ impl AssetService {
             let _ = fs::remove_file(&tmp);
             return Err(AssetError::Io(err));
         }
-        Ok(dest)
+        Ok(bytes.len() as u64)
     }
 
     /// Issues a signed asset URL (`/api/assets/<ticket>/<fileName>`), applying `AssetAccess.ts`
@@ -811,6 +828,67 @@ pub fn parse_attachment_id_extension(id: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn normalized_png_name(name: &str) -> String {
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("jxl"))
+        .map_or(name, |(stem, _)| stem);
+    let mut units = 0;
+    let mut name: String = stem
+        .chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= 251
+        })
+        .collect();
+    name.push_str(".png");
+    name
+}
+
+fn normalize_jxl(bytes: &[u8]) -> Result<Vec<u8>, AssetError> {
+    use jxl_oxide::{AllocTracker, JxlImage, PixelFormat};
+
+    let invalid = || AssetError::InvalidRequest("Invalid or incomplete JPEG XL image.".into());
+    let image = JxlImage::builder()
+        .alloc_tracker(AllocTracker::with_limit(256 * 1024 * 1024))
+        .read(bytes)
+        .map_err(|_| invalid())?;
+    let (width, height) = (image.width(), image.height());
+    if width > 16_384 || height > 16_384 || width * height > 12_500_000 {
+        return Err(AssetError::ImageTooLarge);
+    }
+    if !image.is_loading_done() || image.num_loaded_keyframes() == 0 {
+        return Err(invalid());
+    }
+    let color = match image.pixel_format() {
+        PixelFormat::Gray => png::ColorType::Grayscale,
+        PixelFormat::Graya => png::ColorType::GrayscaleAlpha,
+        PixelFormat::Rgb => png::ColorType::Rgb,
+        PixelFormat::Rgba => png::ColorType::Rgba,
+        PixelFormat::Cmyk | PixelFormat::Cmyka => return Err(invalid()),
+    };
+    let frame = image.render_frame(0).map_err(|_| invalid())?;
+    let mut stream = frame.stream();
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, width, height);
+    encoder.set_color(color);
+    let mut writer = encoder.write_header().map_err(|_| invalid())?;
+    let mut data = writer.stream_writer().map_err(|_| invalid())?;
+    let mut row = vec![0u8; width as usize * color.samples()];
+    for _ in 0..height {
+        if stream.write_to_buffer(&mut row) != row.len() {
+            return Err(invalid());
+        }
+        data.write_all(&row)?;
+    }
+    data.finish().map_err(|_| invalid())?;
+    writer.finish().map_err(|_| invalid())?;
+    if output.len() as u64 > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES {
+        return Err(AssetError::ImageTooLarge);
+    }
+    Ok(output)
 }
 
 fn infer_image_extension(mime_type: &str, name: &str) -> String {

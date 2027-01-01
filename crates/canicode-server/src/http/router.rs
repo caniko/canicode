@@ -1163,10 +1163,32 @@ async fn handle_attachment_upload(
         Ok(c) => c,
         Err(_) => return (StatusCode::UNAUTHORIZED, "Invalid upload token.").into_response(),
     };
-    match state.assets.store_attachment_upload(&claims, &body) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(AssetError::InvalidRequest(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Upload failed.").into_response(),
+    static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = if claims.upload_type == "normalized-image" {
+        let Ok(permit) = DECODERS.try_acquire() else {
+            return (StatusCode::SERVICE_UNAVAILABLE, "JPEG XL decoder is busy.").into_response();
+        };
+        Some(permit)
+    } else {
+        None
+    };
+    let stored = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let size = state.assets.store_attachment_upload(&claims, &body)?;
+        Ok::<_, AssetError>((claims, size))
+    })
+    .await;
+    match stored {
+        Ok(Ok((claims, size))) if claims.upload_type == "normalized-image" => {
+            Json(json!({"attachment": {
+                "type": "image", "id": claims.attachment_id, "name": claims.name,
+                "mimeType": "image/png", "sizeBytes": size
+            }})).into_response()
+        }
+        Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(AssetError::InvalidRequest(msg))) => (StatusCode::BAD_REQUEST, msg).into_response(),
+        Ok(Err(AssetError::ImageTooLarge)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "Upload failed.").into_response(),
     }
 }
 

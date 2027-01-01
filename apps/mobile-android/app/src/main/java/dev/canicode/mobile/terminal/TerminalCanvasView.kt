@@ -152,7 +152,7 @@ fun TerminalCanvasView(
                     onClick = {
                         val line = inputLine
                         inputLine = ""
-                        scope.launch { controller.sendText("$line\r") }
+                        scope.launch { controller.sendLine(line) }
                     },
                 ) {
                     Text("Send")
