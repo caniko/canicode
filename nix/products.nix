@@ -106,6 +106,21 @@
   desktop = buildBinary desktopCraneLib "canicode-gpui" "canicode-gpui" {
     pname = "canicode-desktop";
     meta.mainProgram = "canicode-desktop";
+    cargoVendorDir = desktopCraneLib.vendorCargoDeps {
+      inherit (cargoArgs) src;
+      # Apple's shader bindings need the workspace-patched GPUI sources. Offline
+      # cargo metadata from the registry crate cannot see the workspace patch.
+      overrideVendorCargoPackage = package: drv:
+        if pkgs.stdenv.hostPlatform.isDarwin && package.name == "gpui_platform_apple"
+        then
+          drv.overrideAttrs {
+            postPatch = ''
+              substituteInPlace build.rs \
+                --replace-fail 'manifest_dir.join("../gpui")' 'manifest_dir.join("${../vendor/gpui}")'
+            '';
+          }
+        else drv;
+    };
     nativeBuildInputs = cargoArgs.nativeBuildInputs ++ [pkgs.makeWrapper] ++ lib.optional isLinux pkgs.copyDesktopItems;
     buildInputs = lib.optionals isLinux (desktopLibraries ++ [pkgs.openssl pkgs.dbus pkgs.alsa-lib]);
     desktopItems = lib.optional isLinux (import ./desktop-item.nix {
