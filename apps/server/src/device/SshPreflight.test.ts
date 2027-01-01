@@ -39,9 +39,16 @@ if (mode === 'probe') {
 const decide = `const fs = require('node:fs');
 const input = fs.readFileSync(0, 'utf8');
 fs.writeFileSync('inventory.json', input);
-const { hostId, revision } = JSON.parse(input);
-console.log(JSON.stringify({ schema: 1, action: 'boot', hostId, revision, deviceId: 'Pixel',
-  resourceId: 'avd:' + hostId + ':Pixel', bootTimeoutSeconds: 30 }));`;
+const { hostId, revision, devices } = JSON.parse(input);
+const running = devices.find(device => device.state === 'running');
+console.log(JSON.stringify({ schema: 1, action: running ? 'use' : 'boot', hostId, revision,
+  deviceId: running?.id ?? 'Pixel', resourceId: 'avd:' + hostId + ':Pixel', bootTimeoutSeconds: 30 }));`;
+
+const removeProfilesAndHold = `const fs = require('node:fs');
+fs.unlinkSync(process.argv[1]);
+console.log(JSON.stringify({ schema: 1, status: 'acquired', resourceId: 'avd:lab:Pixel', pid: process.pid }));
+process.stdin.on('end', () => fs.writeFileSync('released', 'yes'));
+process.stdin.resume();`;
 
 it.live.each([
   "23.0",
@@ -52,6 +59,7 @@ it.live.each([
   "adb sibling",
   "emulator sibling",
   ".backup",
+  "avdmanager removed during lease",
   "missing avdmanager",
   "invalid cmdline-tools",
   "platform-tools only",
@@ -62,6 +70,7 @@ it.live.each([
     const fs = yield* FileSystem.FileSystem;
     const home = yield* fs.makeTempDirectoryScoped({ prefix: "ssh-preflight-" });
     const sdk = `${home}/SDK with 'quotes'`;
+    const loseProfiles = layout === "avdmanager removed during lease";
     const bin = `${home}/.local/bin`;
     const pathSdk = layout === "PATH SDK with empty default";
     if (pathSdk) yield* fs.makeDirectory(`${home}/Android/Sdk`, { recursive: true });
@@ -79,7 +88,12 @@ it.live.each([
         `echo "$*" >> "$HOME/adb.log"
 case "$*" in
   version) echo 'Android Debug Bridge';;
-  'devices -l') echo 'List of devices attached';;
+  'devices -l') echo 'List of devices attached'
+    ${loseProfiles ? "echo 'emulator-5562 device transport_id:7'" : ""};;
+  '-t 7 shell getprop') echo '[ro.kernel.qemu]: [1]
+[ro.product.model]: [Pixel]
+[ro.product.cpu.abi]: [x86_64]';;
+  '-s emulator-5562 emu avd name') echo Pixel;;
   *) exit 1;;
 esac`,
       );
@@ -89,7 +103,7 @@ esac`,
       yield* executable(
         `${sdk}/emulator`,
         "emulator",
-        layout === ".backup" ? "exit 0" : "echo Pixel",
+        layout === ".backup" || loseProfiles ? "exit 0" : "echo Pixel",
       );
     }
     const profile = `[ "$*" = 'list avd' ] || exit 1
@@ -109,7 +123,8 @@ Tag/ABI: default/x86_64'`;
       yield* fs.writeFileString(`${sdk}/cmdline-tools`, "");
     else if (layout !== "missing avdmanager" && layout !== "platform-tools only") {
       const root = sibling ? `${home}/other` : sdk;
-      const version = sibling || pathSdk || layout === "missing adb" ? "23.0" : layout;
+      const version =
+        sibling || pathSdk || loseProfiles || layout === "missing adb" ? "23.0" : layout;
       yield* executable(`${root}/cmdline-tools/${version}/bin`, "avdmanager", profile);
     }
     if (layout === ".backup") {
@@ -166,6 +181,13 @@ Tag/ABI: default/x86_64'`;
         fragpipeBin: `/nix/store/${"a".repeat(32)}-fragpipe-1/bin/fragpipe`,
         start: (_, [command], { cwd }) => {
           calls.push(command!);
+          if (loseProfiles && command === "mobile-lease") {
+            return NodeChildProcess.spawn(
+              process.execPath,
+              ["-e", removeProfilesAndHold, `${sdk}/cmdline-tools/23.0/bin/avdmanager`],
+              { cwd: home },
+            );
+          }
           const busy = `console.log(JSON.stringify({ schema: 1, status: 'error', code: 'device_busy' }))`;
           return NodeChildProcess.spawn(
             process.execPath,
@@ -190,8 +212,21 @@ Tag/ABI: default/x86_64'`;
       expect(calls).toEqual([]);
       return;
     }
-    expect(yield* fs.readFileString(`${home}/adb.log`)).toMatch(/^(version\n)+devices -l\n$/);
+    const adbLog = yield* fs.readFileString(`${home}/adb.log`);
     const inventory = JSON.parse(yield* fs.readFileString(`${home}/inventory.json`));
+    if (loseProfiles) {
+      expect(inventory).toMatchObject({
+        complete: true,
+        devices: [{ state: "running", id: "emulator-5562" }],
+      });
+      expect(calls).toEqual(["mobile-target", "mobile-lease"]);
+      expect(adbLog).toContain("emu avd name\nversion\n");
+      expect(error).toMatchObject({ mobile: { code: "inventory_incomplete" } });
+      expect(yield* fs.readFileString(`${home}/released`)).toBe("yes");
+      expect((yield* service.state).sessions).toEqual([]);
+      return;
+    }
+    expect(adbLog).toMatch(/^(version\n)+devices -l\n$/);
     if (
       [".backup", "missing avdmanager", "invalid cmdline-tools", "platform-tools only"].includes(
         layout,
