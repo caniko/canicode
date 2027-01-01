@@ -2,13 +2,15 @@ package dev.canicode.mobile.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class ProjectShellProjection(
+    val environmentId: String,
     val id: String,
     val title: String,
     val workspaceRoot: String,
 ) {
-    val stableKey: String get() = "project:$id"
+    val stableKey: String get() = "project:$environmentId:$id"
 }
 
 data class PendingRequestProjection(
@@ -17,12 +19,76 @@ data class PendingRequestProjection(
     val title: String,
     val summary: String,
     val options: List<String>,
+    val questions: List<InputQuestion>?,
 )
+
+data class InputOption(val label: String, val value: String, val description: String)
+
+data class InputQuestion(
+    val id: String,
+    val header: String,
+    val question: String,
+    val options: List<InputOption>,
+    val multiSelect: Boolean,
+    val minSelections: Int?,
+    val allowCustomAnswer: Boolean,
+    val initialAnswer: String?,
+    val required: Boolean?,
+) {
+    val acceptsText: Boolean
+        get() = allowCustomAnswer && !(multiSelect && required == true && minSelections != null)
+}
+
+data class InputAnswer(
+    val selected: List<String> = emptyList(),
+    val text: String = "",
+) : java.io.Serializable
+
+sealed interface RequestResponse {
+    data class Decision(val value: String) : RequestResponse
+    data class Answers(val values: JSONObject) : RequestResponse
+
+    fun command(threadId: String, requestId: String): JSONObject = JSONObject()
+        .put("type", "runtime-request.respond")
+        .put("commandId", UUID.randomUUID().toString())
+        .put("threadId", threadId)
+        .put("requestId", requestId)
+        .apply {
+            when (val response = this@RequestResponse) {
+                is Decision -> put("decision", response.value)
+                is Answers -> put("answers", response.values)
+            }
+        }
+}
+
+fun List<InputQuestion>.response(drafts: Map<String, InputAnswer>): RequestResponse.Answers? {
+    if (isEmpty()) return null
+    val answers = JSONObject()
+    for (q in this) {
+        val draft = drafts[q.id]
+        val selected = draft?.selected.orEmpty()
+        val text = draft?.text ?: q.initialAnswer.orEmpty()
+        when {
+            q.acceptsText && (text.isNotBlank() || (q.initialAnswer != null && selected.isEmpty())) ->
+                answers.put(q.id, if (q.initialAnswer == null) text.trim() else text)
+            q.multiSelect && selected.isNotEmpty() -> {
+                if (selected.size < (q.minSelections ?: 1)) return null
+                answers.put(q.id, JSONArray(selected))
+            }
+            q.multiSelect && q.required != true -> answers.put(q.id, JSONArray())
+            selected.isNotEmpty() -> answers.put(q.id, selected.single())
+            q.required != false -> return null
+            q.options.isEmpty() -> answers.put(q.id, "")
+        }
+    }
+    return RequestResponse.Answers(answers)
+}
 
 data class ThreadShellProjection(
     val environmentId: String,
     val id: String,
     val projectId: String,
+    val worktreePath: String?,
     val title: String,
     val status: String,
     val latestPreview: String?,
@@ -37,7 +103,14 @@ data class ShellProjectionState(
     val sequence: Long,
     val projects: List<ProjectShellProjection>,
     val threads: List<ThreadShellProjection>,
-)
+) {
+    fun terminalCwd(environmentId: String, threadId: String): String? {
+        val thread = threads.firstOrNull { it.environmentId == environmentId && it.id == threadId } ?: return null
+        return thread.worktreePath ?: projects.firstOrNull {
+            it.environmentId == environmentId && it.id == thread.projectId
+        }?.workspaceRoot?.takeIf { it.isNotBlank() }
+    }
+}
 
 sealed interface TimelineRowProjection {
     val stableKey: String
@@ -143,6 +216,7 @@ data class ThreadDetailProjectionState(
     val historyCursor: String?,
     val hasMoreHistory: Boolean,
     val pendingRequest: PendingRequestProjection?,
+    val closedRequestIds: Set<String> = emptySet(),
 )
 
 object ProjectionParser {
@@ -156,6 +230,7 @@ object ProjectionParser {
                 val p = projectsArr.optJSONObject(i) ?: continue
                 add(
                     ProjectShellProjection(
+                        environmentId = environmentId,
                         id = p.optString("id", ""),
                         title = p.optString("title", "Project"),
                         workspaceRoot = p.optString("workspaceRoot", ""),
@@ -200,16 +275,21 @@ object ProjectionParser {
                 val seq = maxOf(current.sequence, value.optLong("sequence", current.sequence))
                 val p = value.optJSONObject("project") ?: return current
                 val proj = ProjectShellProjection(
+                    environmentId = environmentId,
                     id = p.optString("id", ""),
                     title = p.optString("title", "Project"),
                     workspaceRoot = p.optString("workspaceRoot", ""),
                 )
-                current.copy(sequence = seq, projects = current.projects.filterNot { it.id == proj.id } + proj)
+                current.copy(sequence = seq, projects = current.projects.filterNot {
+                    it.environmentId == environmentId && it.id == proj.id
+                } + proj)
             }
             "project.removed" -> {
                 val seq = maxOf(current.sequence, value.optLong("sequence", current.sequence))
                 val removedId = value.optString("projectId", "")
-                current.copy(sequence = seq, projects = current.projects.filterNot { it.id == removedId })
+                current.copy(sequence = seq, projects = current.projects.filterNot {
+                    it.environmentId == environmentId && it.id == removedId
+                })
             }
             else -> current
         }
@@ -240,6 +320,7 @@ object ProjectionParser {
             environmentId = environmentId,
             id = t.optString("id", ""),
             projectId = t.optString("projectId", ""),
+            worktreePath = t.optString("worktreePath").takeUnless { t.isNull("worktreePath") || it.isBlank() },
             title = t.optString("title", "Untitled thread"),
             status = t.optString("status", "idle"),
             latestPreview = latest,
@@ -267,6 +348,13 @@ object ProjectionParser {
         val hasMore = root.optBoolean("hasMoreHistory", false) || projection.optBoolean("hasMoreHistory", false)
 
         val rows = parseTurnItems(itemsArr)
+        val closed = buildSet {
+            val requests = projection.optJSONArray("runtimeRequests") ?: return@buildSet
+            for (i in 0 until requests.length()) {
+                val request = requests.getJSONObject(i)
+                if (isClosed(request)) add(request.getString("id"))
+            }
+        }
         return buildThreadProjection(
             environmentId = environmentId,
             threadId = threadId,
@@ -276,6 +364,7 @@ object ProjectionParser {
             historyCursor = cursor,
             hasMoreHistory = hasMore,
             pendingRequest = pending,
+            closedRequestIds = closed,
         )
     }
 
@@ -289,6 +378,17 @@ object ProjectionParser {
                 val seq = value.optLong("sequence", current.sequence)
                 if (seq <= current.sequence) return current
                 val ev = value.optJSONObject("event") ?: return current.copy(sequence = seq)
+                if (ev.optString("type") == "runtime-request.updated") {
+                    val request = ev.getJSONObject("payload")
+                    if (!isClosed(request)) return current.copy(sequence = seq)
+                    val id = request.getString("id")
+                    return current.copy(
+                        sequence = seq,
+                        rows = current.rows.filterNot { it.stableKey == "req:$id" },
+                        pendingRequest = current.pendingRequest?.takeUnless { it.requestId == id },
+                        closedRequestIds = current.closedRequestIds + id,
+                    )
+                }
                 if (ev.optString("type") == "turn-item.updated") {
                     val itemObj = ev.optJSONObject("payload") ?: return current.copy(sequence = seq)
                     val parsed = parseTurnItems(JSONArray().put(itemObj)).firstOrNull()
@@ -304,6 +404,7 @@ object ProjectionParser {
                         historyCursor = current.historyCursor,
                         hasMoreHistory = current.hasMoreHistory,
                         pendingRequest = current.pendingRequest,
+                        closedRequestIds = current.closedRequestIds,
                     )
                 } else {
                     current.copy(sequence = seq)
@@ -340,8 +441,13 @@ object ProjectionParser {
             historyCursor = nextCursor,
             hasMoreHistory = hasMore,
             pendingRequest = current.pendingRequest,
+            closedRequestIds = current.closedRequestIds,
         )
     }
+
+    private fun isClosed(request: JSONObject): Boolean =
+        request.optString("status") != "pending" ||
+            request.optJSONObject("responseCapability")?.optString("type") == "not_resumable"
 
     private fun buildThreadProjection(
         environmentId: String,
@@ -352,18 +458,23 @@ object ProjectionParser {
         historyCursor: String?,
         hasMoreHistory: Boolean,
         pendingRequest: PendingRequestProjection?,
+        closedRequestIds: Set<String>,
     ): ThreadDetailProjectionState {
-        val sorted = items.sortedBy { it.ordinalSort }.toMutableList()
+        val sorted = items.filterNotTo(mutableListOf()) {
+            it is TimelineRowProjection.ApprovalOrOpRow && it.request.requestId in closedRequestIds
+        }
+        sorted.sortBy { it.ordinalSort }
         if (hasMoreHistory && historyCursor != null) {
             sorted.add(0, TimelineRowProjection.HistoryGapRow(cursor = historyCursor))
         }
-        if (pendingRequest != null && sorted.none { it.stableKey == "req:${pendingRequest.requestId}" }) {
+        val pending = pendingRequest?.takeUnless { it.requestId in closedRequestIds }
+        if (pending != null && sorted.none { it.stableKey == "req:${pending.requestId}" }) {
             val nextOrd = (sorted.maxOfOrNull { if (it.ordinalSort == Long.MAX_VALUE) 0L else it.ordinalSort } ?: 0L) + 1L
             sorted.add(
                 TimelineRowProjection.ApprovalOrOpRow(
-                    id = pendingRequest.requestId,
+                    id = pending.requestId,
                     ordinal = nextOrd,
-                    request = pendingRequest,
+                    request = pending,
                 ),
             )
         }
@@ -375,7 +486,8 @@ object ProjectionParser {
             rows = sorted,
             historyCursor = historyCursor,
             hasMoreHistory = hasMoreHistory,
-            pendingRequest = pendingRequest,
+            pendingRequest = pending,
+            closedRequestIds = closedRequestIds,
         )
     }
 
@@ -428,7 +540,7 @@ object ProjectionParser {
                         id = id,
                         ordinal = ordinal,
                         fileName = obj.optString("fileName", "file"),
-                        unifiedDiff = obj.optString("diff", obj.optString("patch", "")),
+                        unifiedDiff = obj.optString("diffStr", ""),
                         status = status,
                     ),
                 )
@@ -452,7 +564,14 @@ object ProjectionParser {
     private fun parsePendingRequest(obj: JSONObject): PendingRequestProjection {
         val requestId = obj.optString("requestId", obj.optString("id", "req"))
         val kind = obj.optString("kind", obj.optString("type", "approval"))
-        val title = obj.optString("title", if (kind.contains("operator")) "Operator request" else "Approval required")
+        val questions = if (kind == "user_input_request" || kind == "user_input") {
+            parseQuestions(obj.optJSONArray("questions"))
+        } else null
+        val title = obj.optString("title", when {
+            questions != null -> "Input requested"
+            kind.contains("operator") -> "Operator request"
+            else -> "Approval required"
+        })
         val summary = obj.optString("summary", obj.optString("description", obj.optString("command", "")))
         val optionsArr = obj.optJSONArray("options") ?: JSONArray()
         val options = buildList {
@@ -470,7 +589,34 @@ object ProjectionParser {
             title = title,
             summary = summary,
             options = options,
+            questions = questions,
         )
+    }
+
+    private fun parseQuestions(questions: JSONArray?): List<InputQuestion> = buildList {
+        if (questions == null) return@buildList
+        for (i in 0 until questions.length()) {
+            val q = questions.getJSONObject(i)
+            val array = q.optJSONArray("options") ?: JSONArray()
+            val options = buildList {
+                for (j in 0 until array.length()) {
+                    val option = array.getJSONObject(j)
+                    val label = option.getString("label")
+                    add(InputOption(label, option.optString("value", label), option.optString("description")))
+                }
+            }
+            add(InputQuestion(
+                id = q.getString("id"),
+                header = q.optString("header"),
+                question = q.getString("question"),
+                options = options,
+                multiSelect = q.optBoolean("multiSelect"),
+                minSelections = if (q.isNull("minSelections")) null else q.getInt("minSelections"),
+                allowCustomAnswer = q.optBoolean("allowCustomAnswer", true),
+                initialAnswer = if (q.isNull("initialAnswer")) null else q.getString("initialAnswer"),
+                required = if (q.isNull("required")) null else q.getBoolean("required"),
+            ))
+        }
     }
 
     fun parseRpcServerFrames(rawJson: String): List<JSONObject> {

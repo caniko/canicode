@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.canicode.mobile.data.RequestResponse
 import dev.canicode.mobile.data.StoredOutboxRecord
 import dev.canicode.mobile.data.ThreadDetailProjectionState
 import dev.canicode.mobile.data.TimelineRowProjection
@@ -47,7 +48,7 @@ fun ThreadDetailScreen(
     onClearDraft: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onLoadEarlierHistory: (String) -> Unit,
-    onApprovalDecision: (requestId: String, decision: String) -> Unit,
+    onResponse: (requestId: String, response: RequestResponse) -> Unit,
     onBack: () -> Unit,
 ) {
     var showTerminal by remember { mutableStateOf(false) }
@@ -190,7 +191,14 @@ fun ThreadDetailScreen(
                         }
                         is TimelineRowProjection.FileChangeDiffRow -> DiffCard(row)
                         is TimelineRowProjection.ApprovalOrOpRow -> {
-                            ApprovalCard(request = row.request, onDecision = onApprovalDecision)
+                            val request = row.request
+                            if (request.questions != null) {
+                                UserInputCard(request.questions) { onResponse(request.requestId, it) }
+                            } else {
+                                ApprovalCard(request, onDecision = { id, decision ->
+                                    onResponse(id, RequestResponse.Decision(decision))
+                                })
+                            }
                         }
                         is TimelineRowProjection.SystemNoticeRow -> {
                             Text(

@@ -6,11 +6,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.lifecycleScope
 import dev.canicode.mobile.data.CapturedIncomingShare
 import dev.canicode.mobile.data.IncomingShareHandler
 import dev.canicode.mobile.migration.MigrationState
 import dev.canicode.mobile.ui.CanicodeApp
 import dev.canicode.mobile.ui.theme.CanicodeTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val pendingPairingUri = mutableStateOf<String?>(null)
@@ -50,11 +54,11 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (app.migrationState is MigrationState.Ready && IncomingShareHandler.isShareIntent(intent)) {
-            latestIncomingShare.value = IncomingShareHandler.captureIntent(
-                intent = intent,
-                contentResolver = contentResolver,
-                repository = app.repository,
-            )
+            lifecycleScope.launch {
+                latestIncomingShare.value = withContext(Dispatchers.IO) {
+                    IncomingShareHandler.captureIntent(intent, contentResolver, app.repository)
+                }
+            }
         }
     }
 }

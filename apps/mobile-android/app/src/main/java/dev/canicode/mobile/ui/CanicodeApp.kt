@@ -148,7 +148,7 @@ private fun ReadyAppContent(
     var delivery by remember { mutableStateOf<DeliveryQueue?>(null) }
     var dialing by remember { mutableStateOf<Job?>(null) }
     var terminalId by remember { mutableStateOf(-1L) }
-    val pendingApprovals = remember { ConcurrentHashMap.newKeySet<Long>() }
+    val pendingResponses = remember { ConcurrentHashMap.newKeySet<Long>() }
     var actionError by remember { mutableStateOf<String?>(null) }
 
     var screen by remember { mutableStateOf(AppScreen.THREADS) }
@@ -193,6 +193,10 @@ private fun ReadyAppContent(
                 if (opening) terminalId = id
                 val payload = JSONObject().put("threadId", detail.threadId).put("terminalId", "default")
                     .put("cols", cols).put("rows", rows)
+                if (opening) {
+                    val shell = ShellProjectionState(shellSequence, projects, threads)
+                    payload.put("cwd", shell.terminalCwd(detail.environmentId, detail.threadId))
+                }
                 runCatching {
                     conn.send(ProjectionParser.buildRpcRequestFrame(id, if (opening) "terminal.attach" else "terminal.resize", payload))
                 }
@@ -225,7 +229,7 @@ private fun ReadyAppContent(
         var maxSeq = 0L
         for ((envId, json) in cachedShells) {
             runCatching { ProjectionParser.parseShellSnapshot(envId, json) }.onSuccess { parsed ->
-                if (loadedProjects.isEmpty()) loadedProjects.addAll(parsed.projects)
+                loadedProjects.addAll(parsed.projects)
                 loadedThreads.addAll(parsed.threads)
                 maxSeq = maxOf(maxSeq, parsed.sequence)
             }
@@ -299,7 +303,7 @@ private fun ReadyAppContent(
                             val exitObj = frame.optJSONObject("exit")
                             val success = exitObj?.optString("_tag", "") == "Success"
                             if (exitObj != null) queue.complete(reqId, exitObj)
-                            if (pendingApprovals.remove(reqId) && !success) {
+                            if (pendingResponses.remove(reqId) && !success) {
                                 withContext(Dispatchers.Main) { actionError = "The server rejected the response." }
                             }
                             if (reqId == terminalId) withContext(Dispatchers.Main) {
@@ -350,7 +354,7 @@ private fun ReadyAppContent(
                 streamJob?.cancel()
                 activeConnection?.disconnect()
                 delivery = null
-                pendingApprovals.clear()
+                pendingResponses.clear()
                 activeConnection = connected.connection
                 activeEnvId = firstEnv.environmentId
                 val mode = if (connected.usedFailover) "${connected.route.kind.name} (failover)" else connected.route.kind.name
@@ -521,27 +525,22 @@ private fun ReadyAppContent(
                             }
                         }
                     },
-                    onApprovalDecision = { reqId, decision ->
+                    onResponse = { reqId, response ->
                         val conn = activeConnection?.takeIf { activeEnvId == detail.environmentId }
                         if (conn == null) {
                             actionError = "Connect to this environment before responding."
                             return@ThreadDetailScreen
                         }
                         val responseId = rpcIdCounter.getAndIncrement()
-                        pendingApprovals.add(responseId)
+                        pendingResponses.add(responseId)
                         scope.launch {
                             val frame = ProjectionParser.buildRpcRequestFrame(
                                 id = responseId,
                                 tag = "orchestration.dispatchCommand",
-                                payload = JSONObject()
-                                    .put("type", "runtime-request.respond")
-                                    .put("commandId", UUID.randomUUID().toString())
-                                    .put("threadId", detail.threadId)
-                                    .put("requestId", reqId)
-                                    .put("decision", decision),
+                                payload = response.command(detail.threadId, reqId),
                             )
                             if (runCatching { conn.send(frame) }.isFailure) {
-                                pendingApprovals.remove(responseId)
+                                pendingResponses.remove(responseId)
                                 actionError = "Response not sent."
                             }
                         }
