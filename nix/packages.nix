@@ -141,6 +141,9 @@
               ${lib.optionalString (isLinux && fragpipe != null) "--set CANICODE_FRAGPIPE_BIN ${lib.getExe' fragpipe "fragpipe"}"} \
               ${lib.optionalString hasNative "--set-default CANICODE_NATIVE_BIN ${lib.getExe canicode-native}"} --set-default DO_NOT_TRACK 1
             ln -s canicode "$out/bin/c2"
+            test -f "$out/libexec/canicode/dist/inventory-revision.mjs"
+            makeWrapper ${lib.getExe nodejs} "$out/bin/canicode-inventory" \
+              --add-flags "$out/libexec/canicode/dist/inventory-revision.mjs"
             runHook postInstall
           '';
           meta.mainProgram = "canicode";

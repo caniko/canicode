@@ -205,6 +205,7 @@
     formatter = outputsFor "formatter";
     checks = outputsFor "checks";
     nixosModules.default = import ./nix/modules/nixos.nix {inherit self;};
+    nixosModules.inventory-revision = import ./nix/modules/inventory-revision.nix {inherit self;};
     homeManagerModules.default = import ./nix/modules/home-manager.nix {inherit self;};
   };
 }
