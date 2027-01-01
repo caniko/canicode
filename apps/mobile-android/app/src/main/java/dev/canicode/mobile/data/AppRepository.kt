@@ -12,6 +12,7 @@ import androidx.core.database.sqlite.transaction
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.canicode_mobile_ffi.EnvironmentSession
 import uniffi.canicode_mobile_ffi.PairedEnvironment
 import uniffi.canicode_mobile_ffi.ServerRoute
 import java.io.File
@@ -86,6 +87,8 @@ class AppRepository(
     private val store: MigrationStore,
     private val secretBox: SecretBox = AndroidKeystoreSecretBox(),
 ) {
+    internal val draftOrigin by lazy { "android:${deviceId() ?: UUID.randomUUID()}" }
+
     fun activeReceipt(): MigrationReceipt? = store.readCommittedReceipt()
 
     fun activeGeneration(): Long =
@@ -435,13 +438,25 @@ class AppRepository(
         nowMs: Long = System.currentTimeMillis(),
     ) {
         val gen = activeGeneration()
-        val payload = loadDraftPayload(gen, draftKey)
-        val resolvedAttachments = attachmentsJson ?: payload.optJSONArray("attachments") ?: JSONArray()
-        val encoded = payload
-            .put("text", text)
-            .put("attachments", resolvedAttachments)
-            .put("syncUpdatedAtMs", nowMs)
-            .toString()
+        store.writableDatabase().transaction {
+            val payload = loadDraftPayload(gen, draftKey)
+            val stamp = maxOf(nowMs, payload.optLong("syncUpdatedAtMs") + 1, lastDeletion(gen, draftKey) + 1)
+            payload.put("text", text)
+                .put("attachments", attachmentsJson ?: payload.optJSONArray("attachments") ?: JSONArray())
+                .put("syncOriginClientId", draftOrigin)
+                .put("syncPending", true)
+            storeDraft(gen, draftKey, payload, stamp)
+        }
+    }
+
+    private fun lastDeletion(gen: Long, key: String): Long = android.database.DatabaseUtils.longForQuery(
+        store.readableDatabase(),
+        "SELECT COALESCE(MAX(deleted_at_ms),0) FROM pending_tombstones WHERE generation=? AND draft_key=?",
+        arrayOf(gen.toString(), dev.canicode.mobile.migration.ExpoFileImporters.mobileDraftKeyToSyncedKey(key)),
+    )
+
+    private fun storeDraft(gen: Long, draftKey: String, payload: JSONObject, nowMs: Long) {
+        val encoded = payload.put("syncUpdatedAtMs", nowMs).toString()
         store.writableDatabase().insertWithOnConflict(
             "composer_drafts",
             null,
@@ -461,6 +476,68 @@ class AppRepository(
             arrayOf(generation.toString(), draftKey),
         ).use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return JSONObject()
         return JSONObject(existing)
+    }
+
+    internal fun pendingDrafts(env: String): List<JSONObject> = listDrafts().mapNotNull { draft ->
+        if (!draft.draftKey.startsWith("$env:")) return@mapNotNull null
+        val local = JSONObject(draft.payloadJson)
+        if (!local.optBoolean("syncPending", true)) return@mapNotNull null
+        val wire = threadDraftRecord(env, draft.draftKey.removePrefix("$env:"), local, draftOrigin)
+        wire.takeIf { it.getJSONObject("payload").toString().toByteArray().size <= 256 * 1024 }
+    }
+
+    internal fun mergeDrafts(
+        env: String,
+        session: EnvironmentSession,
+        event: JSONObject,
+    ): Set<String> = store.writableDatabase().transaction {
+        val gen = activeGeneration()
+        val records = event.getJSONArray("records")
+        val incoming = mutableMapOf<String, JSONObject>()
+        val local = JSONArray()
+        for (i in 0 until records.length()) {
+            val record = records.getJSONObject(i)
+            val thread = record.getString("threadId")
+            val key = "$env:$thread"
+            if (record.optString("environmentId") != env || record.optString("draftKey") != "thread:$key") continue
+            incoming[key] = record
+            val draft = loadDraftPayload(gen, key)
+            if (draft.has("text")) local.put(threadDraftRecord(env, thread, draft, draftOrigin))
+        }
+        if (incoming.isEmpty()) return@transaction emptySet()
+        val tombstones = listTombstones().filter {
+            it.environmentId == env && it.draftKey == "thread:$env:${it.threadId}" && "$env:${it.threadId}" in incoming
+        }
+        for (record in tombstones) local.put(record.toWire(draftOrigin))
+        // Include offline edits and outstanding deletes in the shared reducer's revision ordering.
+        val now = System.currentTimeMillis().toULong()
+        if (local.length() > 0) session.applyDraftEvent(draftDelta(local).toString(), now)
+        session.applyDraftEvent(event.toString(), now)
+        val winners = JSONArray(session.draftSnapshot())
+        val changed = mutableSetOf<String>()
+        for (i in 0 until winners.length()) {
+            val winner = winners.getJSONObject(i)
+            if (winner.getString("kind") != "thread") continue
+            val key = "$env:${winner.getString("threadId")}"
+            val received = incoming[key] ?: continue
+            if (winner.getLong("updatedAtMs") != received.getLong("updatedAtMs") ||
+                winner.getString("originClientId") != received.getString("originClientId") ||
+                winner.optLong("deletedAtMs", -1) != received.optLong("deletedAtMs", -1)) continue
+            val payload = winner.optJSONObject("payload")
+            if (payload == null) {
+                delete("composer_drafts", "generation=? AND draft_key=?", arrayOf(gen.toString(), key))
+            } else {
+                val draft = loadDraftPayload(gen, key)
+                applyThreadDraft(draft, payload, env)
+                draft.put("syncOriginClientId", winner.getString("originClientId")).put("syncPending", false)
+                storeDraft(gen, key, draft, winner.getLong("updatedAtMs"))
+            }
+            changed.add(key)
+        }
+        for (tombstone in tombstones) {
+            if (tombstone.draftKey.removePrefix("thread:") in changed) acknowledgeDeletion(tombstone)
+        }
+        changed
     }
 
     internal fun appendIncomingShare(draftKey: String, share: StoredIncomingShareRecord) {
@@ -514,20 +591,20 @@ class AppRepository(
     ) {
         val gen = activeGeneration()
         val syncedKey = dev.canicode.mobile.migration.ExpoFileImporters.mobileDraftKeyToSyncedKey(draftKey)
-        val tombPayload = JSONObject()
-            .put("draftKey", syncedKey)
-            .put("kind", if (syncedKey.startsWith("new:")) "new" else "thread")
-            .put("environmentId", environmentId)
-            .put("threadId", threadId)
-            .put("updatedAtMs", nowMs)
-            .put("deletedAtMs", nowMs)
-            .put("deletedReason", reason)
-            .put("originClientId", deviceId() ?: "android:${UUID.randomUUID()}")
-            .put("payload", JSONObject.NULL)
-            .toString()
         val db = store.writableDatabase()
-        db.beginTransaction()
-        try {
+        db.transaction {
+            val stamp = maxOf(nowMs, loadDraftPayload(gen, draftKey).optLong("syncUpdatedAtMs") + 1, lastDeletion(gen, draftKey) + 1)
+            val tombPayload = JSONObject()
+                .put("draftKey", syncedKey)
+                .put("kind", if (syncedKey.startsWith("new:")) "new" else "thread")
+                .put("environmentId", environmentId)
+                .put("threadId", threadId)
+                .put("updatedAtMs", stamp)
+                .put("deletedAtMs", stamp)
+                .put("deletedReason", reason)
+                .put("originClientId", draftOrigin)
+                .put("payload", JSONObject.NULL)
+                .toString()
             db.delete("composer_drafts", "generation = ? AND draft_key = ?", arrayOf(gen.toString(), draftKey))
             db.insertWithOnConflict(
                 "pending_tombstones",
@@ -537,14 +614,11 @@ class AppRepository(
                     put("draft_key", syncedKey)
                     put("environment_id", environmentId)
                     put("thread_id", threadId)
-                    put("deleted_at_ms", nowMs)
+                    put("deleted_at_ms", stamp)
                     put("payload_json", tombPayload)
                 },
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 

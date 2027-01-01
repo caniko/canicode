@@ -389,9 +389,18 @@ class ExpoMigrationIntegrationTest {
         repo.appendIncomingShare("env-1:thread-active", repo.listIncomingShares().first())
         val edited = repo.listDrafts().first { it.draftKey == "env-1:thread-active" }
         assertTrue(edited.text.endsWith("shared link"))
+        val published = reopened.pendingDrafts("env-1").single()
+        assertEquals("thread:env-1:thread-active", published.getString("draftKey"))
+        assertEquals(edited.text, published.getJSONObject("payload").getString("prompt"))
+        assertEquals(0, published.getJSONObject("payload").getJSONArray("attachments").length())
+        assertFalse(published.toString().contains("fileUri"))
+        assertTrue(reopened.pendingDrafts("env-2").isEmpty())
         repo.enqueueDraft("env-1", "thread-active", edited.text)
         assertEquals(1, repo.listOutboxMessages("env-1", "thread-active").count { it.text == edited.text && it.attachmentCount == 1 })
         assertFalse(repo.listDrafts().any { it.draftKey == "env-1:thread-active" })
+        assertTrue(reopened.pendingDrafts("env-1").isEmpty())
+        val deletion = reopened.listTombstones().single { it.threadId == "thread-active" }
+        assertTrue(deletion.deletedAtMs > published.getLong("updatedAtMs"))
         val moved = repo.listTombstones().first { it.draftKey == "new:moved" }
         repo.acknowledgeDeletion(moved)
         assertEquals(1, repo.listTombstones().count { it.draftKey == "new:moved" })

@@ -44,14 +44,15 @@ import dev.canicode.mobile.qr.QrPairingScreen
 import dev.canicode.mobile.terminal.TerminalController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.canicode_mobile_ffi.ClientSession
+import uniffi.canicode_mobile_ffi.MobileException
 import uniffi.canicode_mobile_ffi.PairingTarget
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -146,6 +147,7 @@ private fun ReadyAppContent(
     val repo = app.repository
     val rpcIdCounter = remember { AtomicLong(1L) }
     var delivery by remember { mutableStateOf<DeliveryQueue?>(null) }
+    var pendingDraftFlush by remember { mutableStateOf<Job?>(null) }
     var dialing by remember { mutableStateOf<Job?>(null) }
     var terminalId by remember { mutableStateOf(-1L) }
     val pendingResponses = remember { ConcurrentHashMap.newKeySet<Long>() }
@@ -171,10 +173,7 @@ private fun ReadyAppContent(
     var pairingInFlight by remember { mutableStateOf(false) }
 
     val clientSession = remember {
-        runCatching {
-            val clientId = "android:${repo.deviceId() ?: UUID.randomUUID()}"
-            ClientSession(clientId)
-        }.getOrNull()
+        runCatching { ClientSession(repo.draftOrigin) }.getOrNull()
     }
 
     fun interrupt(id: Long) {
@@ -241,7 +240,17 @@ private fun ReadyAppContent(
 
     fun startLiveStreamLoop(envId: String, conn: RpcConnectionHandle) {
         streamJob?.cancel()
-        val queue = DeliveryQueue(envId, repo, conn, rpcIdCounter)
+        val drafts = clientSession?.environment(envId) ?: return
+        val queue = DeliveryQueue(envId, repo, conn, rpcIdCounter, drafts) { changed ->
+            withContext(Dispatchers.Main) {
+                val detail = selectedDetail ?: return@withContext
+                val key = "$envId:${detail.threadId}"
+                if (activeConnection !== conn || detail.environmentId != envId || key !in changed) return@withContext
+                val current = repo.listDrafts().firstOrNull { it.draftKey == key }
+                draftText = current?.text.orEmpty()
+                draftAttachments = current?.attachmentNames.orEmpty()
+            }
+        }
         delivery = queue
         streamJob = scope.launch(Dispatchers.IO) {
             val sender = launch {
@@ -257,7 +266,11 @@ private fun ReadyAppContent(
                 tag = "orchestration.subscribeShell",
                 payload = JSONObject(),
             )
-            if (runCatching { conn.send(subFrame) }.isFailure) conn.disconnect()
+            val draftId = rpcIdCounter.getAndIncrement()
+            if (runCatching {
+                conn.send(subFrame)
+                conn.send(ProjectionParser.buildRpcRequestFrame(draftId, "composerDrafts.subscribe"))
+            }.isFailure) conn.disconnect()
             while (isActive) {
                 val raw = runCatching { conn.receive() }.getOrNull() ?: break
                 val frames = runCatching { ProjectionParser.parseRpcServerFrames(raw) }.getOrDefault(emptyList())
@@ -273,6 +286,11 @@ private fun ReadyAppContent(
                             for (i in 0 until values.length()) {
                                 val item = values.optJSONObject(i) ?: continue
                                 when (reqId) {
+                                    draftId -> try {
+                                        queue.receiveDrafts(item)
+                                    } catch (_: MobileException) {
+                                        withContext(Dispatchers.Main) { actionError = "Could not sync composer drafts." }
+                                    }
                                     shellStreamReqId -> {
                                         withContext(Dispatchers.Main) {
                                             val updated = ProjectionParser.applyShellStreamValue(
@@ -507,10 +525,16 @@ private fun ReadyAppContent(
                         draftText = draft.text
                         draftAttachments = draft.attachmentNames
                         incomingShares = repo.listIncomingShares()
+                        if (activeEnvId == detail.environmentId) delivery?.notifyPending()
                     },
                     onDraftChange = { next ->
                         draftText = next
                         repo.saveDraft(draftKey, next)
+                        pendingDraftFlush?.cancel()
+                        pendingDraftFlush = scope.launch {
+                            delay(300)
+                            if (activeEnvId == detail.environmentId) delivery?.notifyPending()
+                        }
                     },
                     onClearDraft = {
                         draftText = ""

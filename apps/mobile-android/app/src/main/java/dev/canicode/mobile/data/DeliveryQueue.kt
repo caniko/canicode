@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.canicode_mobile_ffi.EnvironmentSession
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -22,6 +23,8 @@ internal class DeliveryQueue(
     private val repo: AppRepository,
     private val connection: RpcConnectionHandle,
     private val ids: AtomicLong,
+    private val drafts: EnvironmentSession,
+    private val draftsChanged: suspend (Set<String>) -> Unit,
 ) {
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JSONObject>>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -40,33 +43,39 @@ internal class DeliveryQueue(
         } finally { pending.remove(id) }
     }
 
+    suspend fun receiveDrafts(event: JSONObject) {
+        val changed = repo.mergeDrafts(env, drafts, event)
+        if (changed.isNotEmpty()) draftsChanged(changed)
+    }
+
     suspend fun run(refresh: suspend () -> Unit) {
         var retries = 0
         while (true) {
             var retry = false
-            val deletions = repo.listTombstones().filter { it.environmentId == env }
-            for (batch in deletions.chunked(100)) {
+            val deletions = repo.listTombstones().filter { it.environmentId == env }.associateBy { it.draftKey }
+            val changes = deletions.mapValuesTo(linkedMapOf()) { it.value.toWire(repo.draftOrigin) }
+            for (record in repo.pendingDrafts(env)) changes[record.getString("draftKey")] = record
+            for (batch in changes.values.chunked(100)) {
                 try {
-                    val records = JSONArray()
-                    for (record in batch) {
-                        val obj = JSONObject(record.payloadJson)
-                        if (obj.isNull("deletedReason")) obj.put("deletedReason", obj.optString("deleteReason", "deleted"))
-                        obj.remove("deleteReason")
-                        if (obj.isNull("originClientId")) obj.put("originClientId", repo.deviceId() ?: "android")
-                        if (obj.isNull("updatedAtMs")) obj.put("updatedAtMs", record.deletedAtMs)
-                        records.put(obj.put("payload", JSONObject.NULL))
-                    }
-                    val result = call("composerDrafts.sync", JSONObject().put("records", records))
+                    val result = call("composerDrafts.sync", JSONObject().put("records", JSONArray(batch)))
                     val keys = result.getJSONArray("appliedKeys")
                     val applied = (0 until keys.length()).mapTo(hashSetOf()) { keys.getString(it) }
                     val confirmed = result.getJSONArray("records")
+                    val winners = (0 until confirmed.length()).mapTo(hashSetOf()) { confirmed.getJSONObject(it).getString("draftKey") }
                     for (record in batch) {
-                        val acknowledged = record.draftKey in applied || (0 until confirmed.length()).any { i ->
-                            val winner = confirmed.getJSONObject(i)
-                            winner.optString("draftKey") == record.draftKey && winner.optString("environmentId") == env &&
-                                winner.optLong("deletedAtMs", -1) >= record.deletedAtMs
+                        val key = record.getString("draftKey")
+                        if (key !in winners) {
+                            if (key in applied) confirmed.put(record) else retry = true
                         }
-                        if (acknowledged) repo.acknowledgeDeletion(record) else retry = true
+                    }
+                    receiveDrafts(draftDelta(confirmed))
+                    for (i in 0 until confirmed.length()) {
+                        val winner = confirmed.getJSONObject(i)
+                        val deletion = deletions[winner.getString("draftKey")] ?: continue
+                        if (deletion.draftKey.startsWith("new:") && winner.optString("environmentId") == env &&
+                            maxOf(winner.optLong("updatedAtMs"), winner.optLong("deletedAtMs")) >= deletion.deletedAtMs) {
+                            repo.acknowledgeDeletion(deletion)
+                        }
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) {

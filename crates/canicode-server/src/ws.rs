@@ -4921,25 +4921,14 @@ async fn run_stream_rpc(
             let mut values = Vec::new();
             let mut last_seq = input.after_sequence.unwrap_or(0);
 
-            if let Some(after) = input.after_sequence {
-                match state
-                    .orchestration
-                    .store
-                    .read_events(Some(input.thread_id.clone()), after, None, 10_000)
-                    .await
-                {
-                    Ok(events) => {
-                        for stored in events {
-                            last_seq = stored.sequence;
-                            let item = OrchestrationV2ThreadStreamItem::Event {
-                                sequence: stored.sequence,
-                                event: stored.event,
-                            };
-                            if let Ok(v) = serde_json::to_value(item) {
-                                values.push(v);
-                            }
-                        }
-                    }
+            if input.after_sequence.is_some() {
+                let replay = replay_thread(&state, &input.thread_id, last_seq, &request_id, &out_tx);
+                let result = tokio::select! {
+                    _ = cancel_rx.recv() => return,
+                    result = replay => result,
+                };
+                match result {
+                    Ok(sequence) => last_seq = sequence,
                     Err(err) => {
                         let _ = out_tx
                             .send(serialize_server_frame(&make_exit_tag(
@@ -5119,6 +5108,46 @@ async fn run_stream_rpc(
         }
         _ => {}
     }
+}
+
+async fn replay_thread(
+    state: &UnifiedServerState,
+    thread_id: &ThreadId,
+    mut after: u64,
+    request_id: &RpcRequestId,
+    out: &mpsc::Sender<String>,
+) -> Result<u64, StoreError> {
+    // The live receiver already covers everything past this watermark.
+    let store = &state.orchestration.store;
+    let through = store.latest_sequence(Some(thread_id.clone())).await?;
+    while after < through {
+        let events = store
+            .read_events(Some(thread_id.clone()), after, Some(through), 256)
+            .await?;
+        let Some(last) = events.last() else {
+            return Err(StoreError::InvalidData(
+                "Thread history changed during replay".into(),
+            ));
+        };
+        after = last.sequence;
+        let values = events
+            .into_iter()
+            .map(|stored| {
+                serde_json::to_value(OrchestrationV2ThreadStreamItem::Event {
+                    sequence: stored.sequence,
+                    event: stored.event,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let chunk = RpcFromServer::Chunk {
+            request_id: request_id.clone(),
+            values,
+        };
+        if out.send(serialize_server_frame(&chunk)).await.is_err() {
+            break;
+        }
+    }
+    Ok(after)
 }
 
 /// Dispatches any unary WS RPC method. Exposed publicly for direct integration and
@@ -8124,6 +8153,49 @@ mod tests {
         let mut frame: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(frame["_tag"], "Chunk", "{frame}");
         frame["values"].take()
+    }
+
+    #[tokio::test]
+    async fn thread_resume_drains_more_than_ten_thousand_events_before_synchronized() {
+        let (_dir, state, session) = build_test_state(false);
+        state.storage.write(|conn| {
+            conn.execute_batch(
+                "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<10002)
+                 INSERT INTO orchestration_events
+                 (sequence,event_id,aggregate_kind,stream_id,stream_version,event_type,occurred_at,
+                  actor_kind,payload_json,metadata_json,application_event_version)
+                 SELECT n*2,'e-'||n,'thread','resume',n,'thread.visited','2026-01-01T00:00:00Z',
+                        'client','{}','{}',2 FROM seq",
+            )?;
+            Ok::<_, StoreError>(())
+        }).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(2);
+        let (_ack, ack_rx) = mpsc::channel(1);
+        let (cancel, cancel_rx) = mpsc::channel(1);
+        let stream = tokio::spawn(run_stream_rpc(
+            RpcRequestId::String("resume".into()),
+            WS_METHOD_ORCHESTRATION_SUBSCRIBE_THREAD.into(),
+            json!({"threadId":"resume","afterSequence":2,"requestCompletionMarker":true}),
+            session,
+            state,
+            tx,
+            ack_rx,
+            cancel_rx,
+        ));
+        let mut next = 4;
+        'replay: loop {
+            let values = next_shell_chunk(&mut rx).await;
+            for item in values.as_array().unwrap() {
+                if item["kind"] == "synchronized" {
+                    assert_eq!(next, 20_006);
+                    break 'replay;
+                }
+                assert_eq!(item["sequence"], next);
+                next += 2;
+            }
+        }
+        cancel.send(()).await.unwrap();
+        stream.await.unwrap();
     }
 
     #[tokio::test]

@@ -1,4 +1,5 @@
 use crate::{app::*,drafts::{Input,Revision},locale::Msg,rpc::{self,Reply},source};
+use canicode_protocol::composer_draft::{PROVIDER_SEND_TURN_MAX_FILE_BYTES,PROVIDER_SEND_TURN_MAX_IMAGE_BYTES};
 use canicode_protocol::rpc::{is_valid_attachment_upload_relative_url,is_valid_asset_relative_url};
 use dioxus::prelude::*;
 use serde_json::{json,Value};
@@ -33,8 +34,11 @@ fn persist(mut a:App){
     a.drafts.peek().send(Input::Edit(key,d.prompt.clone(),d.files.clone(),d.revision.clone()));
 }
 async fn upload(a:App,name:String,mime_type:String,bytes:Vec<u8>,pasted:bool)->Reply{
-    let kind=if mime_type.starts_with("image/") {"image"}else{"file"};
-    let mime=if mime_type.is_empty(){"application/octet-stream"}else{&mime_type};
+    let mime=mime_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let mime=if mime.is_empty(){"application/octet-stream"}else{mime.as_str()};
+    let image=matches!(mime,"image/gif"|"image/jpeg"|"image/png"|"image/webp")
+        && (1..=PROVIDER_SEND_TURN_MAX_IMAGE_BYTES).contains(&(bytes.len() as u64));
+    let kind=if image{"image"}else{"file"};
     let mut input=json!({"type":kind,"name":name,"mimeType":mime,"sizeBytes":bytes.len()});
     let ticket=a.client().call("attachments.createUploadUrl",input.clone()).await?;
     let url=text(&ticket,"relativeUrl");
@@ -59,6 +63,9 @@ fn attach(mut a:App){
     let target=a.key();a.draft.write().reading=true;
     spawn(async move{
         for file in picked{
+            if !(1.0..=PROVIDER_SEND_TURN_MAX_FILE_BYTES as f64).contains(&file.size()){
+                a.report("Choose a non-empty file up to 50 MiB.");continue
+            }
             let Ok(buf)=JsFuture::from(file.array_buffer()).await else {a.report("Cannot read selected file");break};
             let result=upload(a,file.name(),file.type_(),js_sys::Uint8Array::new(&buf).to_vec(),false).await;
             if target!=a.key(){return}
