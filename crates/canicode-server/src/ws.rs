@@ -5583,10 +5583,11 @@ pub async fn dispatch_unary_rpc(
                 return make_exit_auth_denied(request_id, AuthEnvironmentScope::OrchestrationRead);
             }
             let settings_path = state.state_dir.join("settings.json");
-            let value = std::fs::read_to_string(&settings_path)
+            let mut value = std::fs::read_to_string(&settings_path)
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
                 .unwrap_or_else(|| json!({}));
+            ws_settings::redact_for_client(&mut value);
             make_exit_success(request_id, value)
         }
         WS_METHOD_SERVER_UPDATE_SETTINGS => {
@@ -5897,6 +5898,7 @@ pub fn build_server_config_value(state: &UnifiedServerState) -> Value {
         "newProjectsRoot": state.base_dir.join("projects").to_string_lossy(),
         "serverTime": now_iso().as_str(),
     });
+    ws_settings::redact_for_client(&mut obj["settings"]);
     if let Some(summary) = &state.managed_policy_summary {
         obj["managedPolicy"] = summary.clone();
     } else if let Some(policy) = &state.managed_policy {
@@ -7366,6 +7368,83 @@ mod tests {
             expires_at: Utc::now() + chrono::Duration::minutes(5),
         };
         (dir, state, session)
+    }
+
+    #[tokio::test]
+    async fn settings_replies_hide_inline_credentials_without_replacing_saved_values() {
+        use AuthEnvironmentScope::{OrchestrationRead, ProvidersManage, SettingsWrite};
+
+        let (_dir, mut state, session) = build_test_state(false);
+        let path = state.state_dir.join("settings.json");
+        let server = json!({"transport": {
+            "headers": [
+                {"name":"Authorization", "sensitive":true, "value":"private-header"},
+                {"name":"Accept", "sensitive":false, "value":"text/plain"}
+            ],
+            "oauth":{"clientSecret":{"sensitive":true, "value":"private-oauth"}}
+        }});
+        let mut stored = json!({
+            "observability": {
+                "otlpTracesUrl":"https://private-user:private-pass@otel.example/v1/traces?a=private-query&a=private-second",
+                "otlpLogsUrl":"http://localhost:4318",
+                "otlpMetricsUrl":"private-invalid"
+            },
+            "mcpServers":{"remote":server, "local":{"transport":{"env":[{"name":"TOKEN","sensitive":true,"value":"private-token"}]}}},
+            "projectSettingsOverrides":{"p":{"mcpServers":{"remote":server}}},
+            "secretProviders":{"x":{"kind":"future","label":"Vault","config":{"token":"private-vault"}}},
+            "providerInstances":{"demo":{"driver":"acpRegistry","config":{"apiKey":"private-key","env":{"TOKEN":"private-env"}}}},
+            "sourceControlHosts":{"gitlab":{"tokens":{"example.com":"private-git"}}},
+            "simlockDeviceHosts":[{"id":"device","agentToken":"private-agent"}],
+            "cloudSpeechCredentials":{"openai":"private-speech"},
+            "textGenerators":{"one":{"apiKey":{"provider":"vault","reference":"api/key"}}},
+            "usageLimitSources":{"one":{"managementKey":"private-management"}},
+            "providers":{"legacy":{"apiKey":"private-legacy"}}
+        });
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        state.bootstrap.settings = stored.clone();
+        let call = async |method, payload, scope| {
+            let client = AuthenticatedSession { scopes: vec![scope], ..session.clone() };
+            let result = dispatch_unary_rpc(RpcRequestId::Number(1), method, payload, &client, &state).await;
+            json!(result)["exit"]["value"].take()
+        };
+        let mut visible = call(WS_METHOD_SERVER_GET_SETTINGS, json!({}), OrchestrationRead).await;
+        assert_eq!(build_server_config_value(&state)["settings"], visible);
+        assert!(!visible.to_string().contains("private-"));
+        assert_eq!(visible["secretProviders"]["x"], json!({"kind":"future","label":"Vault"}));
+        assert_eq!(visible["observability"]["otlpTracesUrl"], "https://REDACTED:REDACTED@otel.example/v1/traces?a=REDACTED&a=REDACTED");
+        assert_eq!(visible["observability"]["otlpLogsUrl"], "http://localhost:4318");
+        let headers = &visible["mcpServers"]["remote"]["transport"]["headers"];
+        assert_eq!(headers[0]["value"], "");
+        assert_eq!(headers[0]["valueRedacted"], true);
+        assert_eq!(headers[1]["value"], "text/plain");
+        assert_eq!(visible["textGenerators"], stored["textGenerators"]);
+        assert_eq!(visible["providerInstances"]["demo"]["config"]["apiKey"], "••••••");
+        visible["observability"]["otlpLogsUrl"] = json!("http://localhost:4319");
+        stored["observability"]["otlpLogsUrl"] = visible["observability"]["otlpLogsUrl"].clone();
+        let patch = json!({
+            "observability":visible["observability"],
+            "simlockDeviceHosts":visible["simlockDeviceHosts"],
+            "cloudSpeechCredentials":visible["cloudSpeechCredentials"]
+        });
+        let saved = call(WS_METHOD_SERVER_UPDATE_SETTINGS, json!({"patch": patch}), SettingsWrite).await;
+        assert_eq!(saved, visible);
+        visible["mcpServers"]["remote"]["enabled"] = json!(false);
+        stored["mcpServers"]["remote"]["enabled"] = json!(false);
+        let patch = json!({"patch":{"mcpServers":visible["mcpServers"]}});
+        let result = call(WS_METHOD_SERVER_UPDATE_SETTINGS, patch, ProvidersManage).await;
+        assert_eq!(result, visible);
+        let mut moved = visible["mcpServers"].take();
+        moved["remote"]["transport"]["url"] = json!("https://other.example");
+        let client = AuthenticatedSession { scopes: vec![ProvidersManage], ..session.clone() };
+        let rejected = dispatch_unary_rpc(
+            RpcRequestId::Number(2),
+            WS_METHOD_SERVER_UPDATE_SETTINGS,
+            json!({"patch":{"mcpServers":moved}}),
+            &client,
+            &state,
+        ).await;
+        assert_eq!(json!(rejected)["exit"]["cause"][0]["error"]["_tag"], "ServerSettingsError");
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(), stored);
     }
 
     #[tokio::test]

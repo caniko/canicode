@@ -16,6 +16,7 @@ pub use bootstrap::{
     ensure_private_dir, find_executable_in_env, initialize_server_filesystem,
     omp_stop_extension_filename,
 };
+pub(crate) use defaults_data::DEFAULT_SERVER_SETTINGS_JSON;
 
 pub use classifier::{
     AcceptedHistory, CANONICAL_MANIFEST, ClassificationResult, FORBIDDEN_OPTION_B_INDEX,

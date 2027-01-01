@@ -10,7 +10,196 @@ use super::{
     AuthenticatedSession, RpcFromServer, RpcRequestId, UnifiedServerState, make_exit_auth_denied,
     make_exit_success, make_exit_tag,
 };
-use crate::storage::atomic_write_private;
+use crate::storage::{DEFAULT_SERVER_SETTINGS_JSON, atomic_write_private};
+
+const SAVED: &str = "••••••";
+const OTLP_URLS: [&str; 3] = ["otlpTracesUrl", "otlpMetricsUrl", "otlpLogsUrl"];
+
+fn redact_url(value: &mut Value) {
+    if value == "" {
+        return;
+    }
+    let Some(raw) = value.as_str() else {
+        *value = Value::from("REDACTED");
+        return;
+    };
+    let Ok(mut url) = url::Url::parse(raw) else {
+        *value = Value::from("REDACTED");
+        return;
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        *value = Value::from("REDACTED");
+        return;
+    }
+    if url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+    {
+        return;
+    }
+    if !url.username().is_empty() {
+        let _ = url.set_username("REDACTED");
+    }
+    if url.password().is_some() {
+        let _ = url.set_password(Some("REDACTED"));
+    }
+    if let Some(query) = url.query() {
+        let mut masked = url::form_urlencoded::Serializer::new(String::new());
+        for (name, _) in url::form_urlencoded::parse(query.as_bytes()) {
+            masked.append_pair(&name, "REDACTED");
+        }
+        url.set_query(Some(&masked.finish()));
+    }
+    url.set_fragment(None);
+    *value = Value::String(url.into());
+}
+
+fn mask(value: &mut Value) {
+    if !value.is_null()
+        && value != ""
+        && !(value.is_object() && SecretReference::deserialize(&*value).is_ok())
+    {
+        *value = Value::from(SAVED);
+    }
+}
+
+fn redact_variable(variable: &mut Value) {
+    if !variable.is_object() {
+        mask(variable);
+    } else if variable["sensitive"] == true || variable["valueRedacted"] == true {
+        let value = &variable["value"];
+        if !value.is_null()
+            && value != ""
+            && !(value.is_object() && SecretReference::deserialize(value).is_ok())
+        {
+            variable["value"] = Value::from("");
+            variable["valueRedacted"] = Value::Bool(true);
+        }
+    }
+}
+
+fn redact_credentials(entry: &mut Value) {
+    let Some(fields) = entry.as_object_mut() else {
+        return;
+    };
+    for (field, value) in fields {
+        match field.as_str() {
+            "apiKey" | "serverPassword" | "managementKey" | "agentToken" => mask(value),
+            "env" | "headers" | "environment" | "tokens" | "signIns" => match value {
+                Value::Array(vars) => vars.iter_mut().for_each(redact_variable),
+                Value::Object(vars) => vars.values_mut().for_each(mask),
+                _ => mask(value),
+            },
+            "config" | "transport" | "oauth" => redact_credentials(value),
+            "clientSecret" => redact_variable(value),
+            _ => {}
+        }
+    }
+}
+
+fn redact_entry(group: &str, entry: &mut Value) {
+    match group {
+        "observability" => redact_url(entry),
+        "cloudSpeechCredentials" => mask(entry),
+        "secretProviders" => {
+            if let Some(provider) = entry.as_object_mut() {
+                provider.retain(|key, _| matches!(key.as_str(), "kind" | "label"));
+            } else {
+                *entry = Value::Null;
+            }
+        }
+        "simlockDeviceHosts" => {
+            if let Some(hosts) = entry.as_array_mut() {
+                hosts.iter_mut().for_each(redact_credentials);
+            }
+        }
+        "projectSettingsOverrides" => {
+            if let Some(servers) = entry.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                servers.values_mut().for_each(redact_credentials);
+            }
+        }
+        _ => redact_credentials(entry),
+    }
+}
+
+const SECRET_GROUPS: [&str; 9] = [
+    "observability",
+    "cloudSpeechCredentials",
+    "secretProviders",
+    "projectSettingsOverrides",
+    "providerInstances",
+    "mcpServers",
+    "usageLimitSources",
+    "textGenerators",
+    "sourceControlHosts",
+];
+
+pub(super) fn redact_for_client(settings: &mut Value) {
+    static DEFAULTS: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(DEFAULT_SERVER_SETTINGS_JSON).unwrap_or_default()
+    });
+    let Some(fields) = settings.as_object_mut() else {
+        *settings = Value::Object(Map::new());
+        return;
+    };
+    fields.retain(|key, value| {
+        DEFAULTS.contains_key(key)
+            && (!SECRET_GROUPS.contains(&key.as_str()) || value.is_object())
+            && (key != "simlockDeviceHosts" || value.is_array())
+    });
+    for group in SECRET_GROUPS {
+        if let Some(entries) = fields.get_mut(group).and_then(Value::as_object_mut) {
+            if group == "observability" {
+                entries.retain(|key, _| OTLP_URLS.contains(&key.as_str()));
+            }
+            for entry in entries.values_mut() {
+                redact_entry(group, entry);
+            }
+        }
+    }
+    if let Some(hosts) = fields.get_mut("simlockDeviceHosts") {
+        redact_entry("simlockDeviceHosts", hosts);
+    }
+}
+
+fn has_saved_marker(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            value["valueRedacted"] == true || map.values().any(has_saved_marker)
+        }
+        Value::Array(values) => values.iter().any(has_saved_marker),
+        _ => value == SAVED,
+    }
+}
+
+// Keep inline secrets across display edits, never across a change of command,
+// destination or driver. Reject an ambiguous echo rather than saving a mask.
+fn preserve_echo(group: &str, next: &mut Value, stored: &mut Value) -> Result<(), &'static str> {
+    if next == stored {
+        return Ok(());
+    }
+    if let (Some(new), Some(old)) = (next.as_object(), stored.as_object_mut()) {
+        for key in ["enabled", "label", "displayName", "accentColor"] {
+            match new.get(key) {
+                Some(value) => {
+                    old.insert(key.to_owned(), value.clone());
+                }
+                None => {
+                    old.remove(key);
+                }
+            }
+        }
+    }
+    let mut projected = stored.clone();
+    redact_entry(group, &mut projected);
+    if *next == projected {
+        *next = stored.take();
+    } else if projected != *stored && has_saved_marker(next) {
+        return Err("Re-enter saved credentials after changing their settings.");
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -155,7 +344,7 @@ impl SettingsUpdate {
         Ok(scopes)
     }
 
-    fn apply(self, current: &mut Map<String, Value>) -> Result<(), &'static str> {
+    fn apply(mut self, current: &mut Map<String, Value>) -> Result<(), &'static str> {
         if let Some(ProviderMutation::Create { instance_id, .. }) = &self.provider_instance_mutation
             && current
                 .get("providerInstances")
@@ -163,6 +352,24 @@ impl SettingsUpdate {
                 .is_some()
         {
             return Err("Provider instance already exists.");
+        }
+        for group in SECRET_GROUPS {
+            if let (Some(next), Some(stored)) = (
+                self.patch.get_mut(group).and_then(Value::as_object_mut),
+                current.get_mut(group).and_then(Value::as_object_mut),
+            ) {
+                for (id, entry) in next {
+                    if let Some(old) = stored.get_mut(id) {
+                        preserve_echo(group, entry, old)?;
+                    }
+                }
+            }
+        }
+        if let (Some(next), Some(stored)) = (
+            self.patch.get_mut("simlockDeviceHosts"),
+            current.get_mut("simlockDeviceHosts"),
+        ) {
+            preserve_echo("simlockDeviceHosts", next, stored)?;
         }
         current.extend(self.patch);
         let Some(mutation) = self.provider_instance_mutation else {
@@ -176,12 +383,15 @@ impl SettingsUpdate {
         match mutation {
             ProviderMutation::Create {
                 instance_id,
-                instance,
+                mut instance,
             }
             | ProviderMutation::Upsert {
                 instance_id,
-                instance,
+                mut instance,
             } => {
+                if let Some(old) = instances.get_mut(instance_id.as_str()) {
+                    preserve_echo("providerInstances", &mut instance, old)?;
+                }
                 instances.insert(instance_id.to_string(), instance);
             }
             ProviderMutation::Remove { instance_id } => {
@@ -334,7 +544,7 @@ pub(super) async fn update(
     if let Err(message) = update.apply(&mut current) {
         return error(message);
     }
-    let settings = Value::Object(current);
+    let mut settings = Value::Object(current);
     let Ok(encoded) = serde_json::to_vec_pretty(&settings) else {
         return error("Could not encode settings.");
     };
@@ -345,5 +555,6 @@ pub(super) async fn update(
         state.providers.apply_provider_settings(&settings);
     }
     state.capability_resolver.freshness().invalidate_settings();
+    redact_for_client(&mut settings);
     make_exit_success(id, settings)
 }
