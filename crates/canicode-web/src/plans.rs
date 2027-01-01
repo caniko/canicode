@@ -1,6 +1,11 @@
 use crate::{app::*,locale::Msg,panels::pretty,rpc};
 use canicode_plan::{PlanSourcePatch,RoutingContext,apply_plan_edit,parse_plan_document};
-use canicode_protocol::p5::execution_runs::{ExecutionRun,ExecutionRunsEventsResult,ExecutionRunEventsValidator,ExecutionRunStatus,ExecutionNodeStatus};
+use canicode_protocol::{
+    execution_runs::{ExecutionRun, ExecutionRunStatus, ExecutionRunsEventsResult, ExecutionRunsGetResult},
+    p5::ExecutionNodeStatus,
+    primitives::ExecutionRunId,
+};
+use t3_client::execution_runs::{DeltaOutcome, ExecutionRunStore};
 use dioxus::prelude::*;
 use serde_json::{json,Value};
 use wasm_bindgen::{JsCast,prelude::*};
@@ -156,33 +161,68 @@ fn jump(line:usize){if let Some(el)=element::<web_sys::HtmlTextAreaElement>("pla
     let _=el.focus();let _=el.set_selection_range(start,start);
 }}
 
-async fn revisions(a:App,id:String,mut current:Signal<Option<ExecutionRun>>)->Result<(),String>{
-    let input=json!({"projectId":&*a.project.peek(),"runId":id});
-    let mut initial=a.client().call("executionRuns.get",input.clone()).await?;
-    let run:ExecutionRun=serde_json::from_value(initial["run"].take()).map_err(|e|e.to_string())?;
-    if run.id.as_str()!=id || run.project_id.as_str()!=*a.project.peek() || run.environment_id.as_str()!=*a.env.peek(){return Err("Run scope mismatch".into())}
-    let mut query=input;query["afterRevision"]=json!(run.revision);
-    let mut validator=ExecutionRunEventsValidator::new(Some(run.revision));current.set(Some(run));
-    let mut stream=a.client().subscribe("executionRuns.events",query);
-    while let Some(value)=stream.next().await{
-        let delta:ExecutionRunsEventsResult=serde_json::from_value(value?).map_err(|e|e.to_string())?;
-        let mut state=current.write();let run=state.as_mut().ok_or("Run closed")?;
-        if delta.run.id!=run.id || delta.run.environment_id!=run.environment_id || delta.run.project_id!=run.project_id{return Err("Run revision scope mismatch".into())}
-        validator.push(&delta)?;
-        run.revision=delta.run.revision;run.status=delta.run.status;run.updated_at=delta.run.updated_at;run.completed_at=delta.run.completed_at;
-        for node in delta.changed_nodes{run.nodes.insert(node.plan_thread_id.clone(),node);}
-    }Ok(())
+struct DrawerRun {
+    id: ExecutionRunId,
+    store: ExecutionRunStore,
+}
+
+impl DrawerRun {
+    fn snapshot(&self) -> Option<&ExecutionRun> {
+        self.store.get(&self.id)?.run.as_ref()
+    }
+}
+
+async fn revisions(a: App, id: String, mut current: Signal<Option<DrawerRun>>) -> Result<(), String> {
+    let input = json!({"projectId": &*a.project.peek(), "runId": id});
+    'snapshot: loop {
+        let value = a.client().call("executionRuns.get", input.clone()).await?;
+        let result: ExecutionRunsGetResult = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        let run = result.run.ok_or("Run not found")?;
+        if run.id.as_str() != id || run.project_id.as_str() != *a.project.peek()
+            || run.environment_id.as_str() != *a.env.peek()
+        {
+            return Err("Run scope mismatch".into());
+        }
+        let mut query = input.clone();
+        query["afterRevision"] = json!(run.revision);
+        {
+            let mut state = current.write();
+            let drawer = state.get_or_insert_with(|| DrawerRun {
+                id: run.id.clone(),
+                store: ExecutionRunStore::default(),
+            });
+            if !drawer.store.apply_snapshot(run) {
+                return Err("Run snapshot is older than the event stream".into());
+            }
+        }
+        let mut stream = a.client().subscribe("executionRuns.events", query);
+        while let Some(value) = stream.next().await {
+            let delta: ExecutionRunsEventsResult = serde_json::from_value(value?).map_err(|e| e.to_string())?;
+            let mut state = current.write();
+            let drawer = state.as_mut().ok_or("Run closed")?;
+            let run = drawer.snapshot().ok_or("Run closed")?;
+            if delta.run.id != run.id || delta.run.environment_id != run.environment_id
+                || delta.run.project_id != run.project_id || delta.run.prepared_plan_id != run.prepared_plan_id
+            {
+                return Err("Run revision scope mismatch".into());
+            }
+            if drawer.store.apply_delta(delta) == DeltaOutcome::ResyncRequired {
+                continue 'snapshot;
+            }
+        }
+        return Ok(());
+    }
 }
 #[component]
 fn RunDrawer(plan:Value,mut open:Signal<bool>)->Element{
-    let a=use_context::<App>();let mut catalog=use_signal(Value::default);let mut selected=use_signal(String::new);let mut current=use_signal(||None::<ExecutionRun>);
+    let a=use_context::<App>();let mut catalog=use_signal(Value::default);let mut selected=use_signal(String::new);let mut current=use_signal(||None::<DrawerRun>);
     let mut branch=use_signal(||text(&a.current(),"branch").to_owned());let mut parallel=use_signal(||1u8);
     use_future(move ||async move{let query=json!({"projectId":&*a.project.peek()});match a.client().call("executionRuns.list",query).await{Ok(v)=>catalog.set(v),Err(e)=>a.report(e)}});
     use_resource(move ||{let id=selected();async move{current.set(None);if !id.is_empty() && let Err(e)=revisions(a,id,current).await{a.report(e)}}});
-    let can=a.can("orchestration:operate");let run=current.read();let status=run.as_ref().map(|r|r.status);
+    let can=a.can("orchestration:operate");let state=current.read();let run=state.as_ref().and_then(DrawerRun::snapshot);let status=run.map(|r|r.status);
     let running=status==Some(ExecutionRunStatus::Running);let paused=status==Some(ExecutionRunStatus::Paused);
     let command=move |method:&'static str,node:Option<String>|{
-        let r=current.peek();let Some(run)=r.as_ref() else{return};let mut input=json!({"projectId":run.project_id,"runId":run.id,"expectedRevision":run.revision});
+        let r=current.peek();let Some(run)=r.as_ref().and_then(DrawerRun::snapshot) else{return};let mut input=json!({"projectId":run.project_id,"runId":run.id,"expectedRevision":run.revision});
         if let Some(id)=node{input["planThreadId"]=json!(id)}a.action(method,input)
     };
     rsx!{aside{class:"runs",aria_label:"Execution run",button{onclick:move |_|open.set(false),"Close"}h2{"{a.tr(Msg::RunDrawerTitle)}"}
@@ -193,14 +233,20 @@ fn RunDrawer(plan:Value,mut open:Signal<bool>)->Element{
             let input=json!({"projectId":&*a.project.peek(),"requestId":rpc::id(),"preparedPlanId":plan["planId"],"baseBranchRef":branch(),"maxConcurrency":parallel(),"expectedRolesRevision":plan["compiled"]["rolesRevision"],"expectedPolicySnapshot":plan["compiled"]["policySnapshot"]});
             spawn(async move{match a.client().call("executionRuns.start",input).await{Ok(v)=>selected.set(text(&v["run"],"id").to_string()),Err(e)=>a.report(e)}});
         },"{a.tr(Msg::StartRun)}"}
-        if let Some(r)=run.as_ref(){
+        if let Some(r)=run{
             h3{"{r.status:?} · revision {r.revision}"}
+            for phase in &r.phase_states {
+                p { "{phase.phase_id} · {phase.status:?} · {phase.approved_threads}/{phase.total_threads} approved" }
+            }
+            for gate in &r.external_gates {
+                p { "{gate.gate_id} · {gate.status:?}" }
+            }
             button{disabled:!can||!running,onclick:move |_|command("executionRuns.pause",None),"{a.tr(Msg::PauseRun)}"}
             button{disabled:!can||!paused,onclick:move |_|command("executionRuns.resume",None),"{a.tr(Msg::ResumeRun)}"}
             button{disabled:!can||!(running||paused),onclick:move |_|command("executionRuns.cancel",None),"{a.tr(Msg::CancelRun)}"}
             for (id,node) in &r.nodes{
-                details{summary{"{id} · {node.status:?} · {node.peak_tokens_observed} tokens"}pre{"{pretty(&json!(node))}"}
-                    if can && r.status!=ExecutionRunStatus::Completed && matches!(node.status,ExecutionNodeStatus::Failed|ExecutionNodeStatus::Blocked|ExecutionNodeStatus::Cancelled){
+                details{summary{"{id} · {node.node.status:?} · {node.node.peak_tokens_observed} tokens"}pre{"{pretty(&json!(node))}"}
+                    if can && r.status!=ExecutionRunStatus::Completed && matches!(node.node.status,ExecutionNodeStatus::Failed|ExecutionNodeStatus::Blocked|ExecutionNodeStatus::Cancelled){
                         {let id=id.as_str().to_owned();rsx!{button{onclick:move |_|command("executionRuns.retryNode",Some(id.clone())),"{a.tr(Msg::RetryNode)}"}}}
                     }
                 }

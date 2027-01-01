@@ -20,7 +20,50 @@ data class PendingRequestProjection(
     val summary: String,
     val options: List<String>,
     val questions: List<InputQuestion>?,
+    val operator: OperatorRequest? = null,
 )
+
+data class OperatorRequest(
+    val turnItemId: String,
+    val status: String,
+    val form: OperatorForm?,
+    val cliCommand: String,
+) {
+    val pending: Boolean get() = status == "pending" || status == "active"
+}
+
+data class OperatorAction(val id: String, val label: String, val payload: JSONObject?)
+
+data class OperatorField(
+    val id: String,
+    val label: String,
+    val type: String,
+    val required: Boolean,
+    val options: List<InputOption>,
+    val initial: InputAnswer,
+)
+
+data class OperatorForm(
+    val actions: List<OperatorAction>,
+    val fields: List<OperatorField>,
+    val allowNote: Boolean,
+) {
+    fun answers(drafts: Map<String, InputAnswer>): JSONObject? {
+        val result = JSONObject()
+        for (field in fields) {
+            val value = drafts[field.id] ?: field.initial
+            val answer = when (field.type) {
+                "boolean" -> value.selected.singleOrNull()?.toBooleanStrictOrNull()
+                "select" -> value.selected.singleOrNull()
+                "multiselect" -> value.selected.takeIf { it.isNotEmpty() }?.let { JSONArray(it) }
+                else -> value.text.takeIf { it.isNotBlank() }
+            }
+            if (field.required && answer == null) return null
+            result.put(field.id, answer)
+        }
+        return result
+    }
+}
 
 data class InputOption(val label: String, val value: String, val description: String)
 
@@ -47,16 +90,35 @@ data class InputAnswer(
 sealed interface RequestResponse {
     data class Decision(val value: String) : RequestResponse
     data class Answers(val values: JSONObject) : RequestResponse
+    data class Operator(
+        val turnItemId: String,
+        val status: String,
+        val actionId: String? = null,
+        val answers: JSONObject? = null,
+        val note: String? = null,
+    ) : RequestResponse
+
+    val rpcTag: String get() = if (this is Operator) "operatorRequests.answer" else "orchestration.dispatchCommand"
 
     fun command(threadId: String, requestId: String): JSONObject = JSONObject()
-        .put("type", "runtime-request.respond")
-        .put("commandId", UUID.randomUUID().toString())
         .put("threadId", threadId)
         .put("requestId", requestId)
         .apply {
+            if (this@RequestResponse !is Operator) {
+                put("type", "runtime-request.respond")
+                put("commandId", UUID.randomUUID().toString())
+            }
             when (val response = this@RequestResponse) {
                 is Decision -> put("decision", response.value)
                 is Answers -> put("answers", response.values)
+                is Operator -> {
+                    put("turnItemId", response.turnItemId)
+                    put("status", response.status)
+                    put("decidedVia", "inline")
+                    put("actionId", response.actionId)
+                    put("answers", response.answers)
+                    put("note", response.note?.takeIf { it.isNotBlank() })
+                }
             }
         }
 }
@@ -182,7 +244,7 @@ sealed interface TimelineRowProjection {
         val ordinal: Long,
         val request: PendingRequestProjection,
     ) : TimelineRowProjection {
-        override val stableKey: String get() = "req:${request.requestId}"
+        override val stableKey: String get() = if (request.operator == null) "req:${request.requestId}" else "op:${request.requestId}"
         override val ordinalSort: Long get() = ordinal
     }
 
@@ -340,7 +402,8 @@ object ProjectionParser {
         val title = threadObj.optString("title", "Thread")
         val pending = threadObj.optJSONObject("pendingRuntimeRequest")?.let(::parsePendingRequest)
             ?: projection.optJSONObject("pendingRuntimeRequest")?.let(::parsePendingRequest)
-        val itemsArr = projection.optJSONArray("turnItems")
+        val itemsArr = projection.optJSONArray("visibleTurnItems")
+            ?: projection.optJSONArray("turnItems")
             ?: projection.optJSONArray("items")
             ?: JSONArray()
         val cursor = root.optString("historyCursor", "").takeIf { !root.isNull("historyCursor") && it.isNotBlank() }
@@ -436,7 +499,7 @@ object ProjectionParser {
             environmentId = current.environmentId,
             threadId = current.threadId,
             title = current.title,
-            sequence = maxOf(current.sequence, page.optLong("snapshotSequence", current.sequence)),
+            sequence = current.sequence,
             items = mergedByKey.values.toList(),
             historyCursor = nextCursor,
             hasMoreHistory = hasMore,
@@ -461,7 +524,7 @@ object ProjectionParser {
         closedRequestIds: Set<String>,
     ): ThreadDetailProjectionState {
         val sorted = items.filterNotTo(mutableListOf()) {
-            it is TimelineRowProjection.ApprovalOrOpRow && it.request.requestId in closedRequestIds
+            it is TimelineRowProjection.ApprovalOrOpRow && it.request.operator == null && it.request.requestId in closedRequestIds
         }
         sorted.sortBy { it.ordinalSort }
         if (hasMoreHistory && historyCursor != null) {
@@ -497,8 +560,12 @@ object ProjectionParser {
             val projected = arr.optJSONObject(i) ?: continue
             val obj = projected.optJSONObject("item") ?: projected
             val type = obj.optString("type", "")
-            val id = obj.optString("id", "row-$i")
-            val ordinal = obj.optLong("ordinal", i.toLong())
+            val inherited = projected.optString("visibility") == "inherited"
+            val itemId = obj.optString("id", "row-$i")
+            val id = if (inherited) "${projected.optString("sourceThreadId")}:$itemId" else itemId
+            // Parent ordinals are unrelated to those of the child, which can start again at zero.
+            val ordinal = if (inherited) Long.MIN_VALUE + 1 + projected.optLong("position", i.toLong())
+                else obj.optLong("ordinal", i.toLong())
             val status = obj.optString("status", "completed")
             when (type) {
                 "user_message" -> list.add(
@@ -553,8 +620,29 @@ object ProjectionParser {
                     ),
                 )
                 "approval_request", "operator_request", "user_input_request" -> {
-                    val req = parsePendingRequest(obj)
-                    list.add(TimelineRowProjection.ApprovalOrOpRow(id = id, ordinal = ordinal, request = req))
+                    val req = if (type == "operator_request") {
+                        val record = obj.optJSONObject("request") ?: continue
+                        val surfaces = record.optJSONObject("surfaces")
+                        PendingRequestProjection(
+                            requestId = record.getString("requestId"),
+                            kind = type,
+                            title = record.getString("title"),
+                            summary = record.optString("reason"),
+                            options = emptyList(),
+                            questions = null,
+                            operator = OperatorRequest(
+                                turnItemId = record.optString("turnItemId", itemId),
+                                status = record.getString("status"),
+                                form = surfaces?.optJSONObject("inlineForm")?.let(::parseOperatorForm),
+                                cliCommand = surfaces?.optString("cliCommand").orEmpty(),
+                            ),
+                        )
+                    } else parsePendingRequest(obj)
+                    if (inherited) {
+                        list.add(TimelineRowProjection.SystemNoticeRow(id, ordinal, "Inherited", req.title))
+                    } else {
+                        list.add(TimelineRowProjection.ApprovalOrOpRow(id, ordinal, req))
+                    }
                 }
             }
         }
@@ -593,23 +681,52 @@ object ProjectionParser {
         )
     }
 
+    private fun parseOptions(options: JSONArray?): List<InputOption> = buildList {
+        if (options == null) return@buildList
+        for (i in 0 until options.length()) {
+            val option = options.getJSONObject(i)
+            val label = option.getString("label")
+            add(InputOption(label, option.optString("value", label), option.optString("description")))
+        }
+    }
+
+    private fun parseOperatorForm(form: JSONObject): OperatorForm {
+        val actions = form.optJSONArray("quickActions") ?: JSONArray()
+        val fields = form.optJSONArray("fields") ?: JSONArray()
+        return OperatorForm(
+            actions = List(actions.length()) { i ->
+                val action = actions.getJSONObject(i)
+                OperatorAction(action.getString("id"), action.getString("label"), action.optJSONObject("payload"))
+            },
+            fields = List(fields.length()) { i ->
+                val field = fields.getJSONObject(i)
+                val type = field.getString("type")
+                val default = field.opt("defaultValue")
+                val options = if (type == "boolean") {
+                    listOf(InputOption("Yes", "true", ""), InputOption("No", "false", ""))
+                } else parseOptions(field.optJSONArray("options"))
+                val initial = when {
+                    default is JSONArray && type == "multiselect" ->
+                        InputAnswer(selected = List(default.length()) { default.getString(it) })
+                    default is Boolean && type == "boolean" -> InputAnswer(selected = listOf(default.toString()))
+                    default is String && type == "select" -> InputAnswer(selected = listOf(default))
+                    else -> InputAnswer(text = (default as? String).orEmpty())
+                }
+                OperatorField(field.getString("id"), field.getString("label"), type, field.optBoolean("required"), options, initial)
+            },
+            allowNote = form.optBoolean("allowFreeformNote"),
+        )
+    }
+
     private fun parseQuestions(questions: JSONArray?): List<InputQuestion> = buildList {
         if (questions == null) return@buildList
         for (i in 0 until questions.length()) {
             val q = questions.getJSONObject(i)
-            val array = q.optJSONArray("options") ?: JSONArray()
-            val options = buildList {
-                for (j in 0 until array.length()) {
-                    val option = array.getJSONObject(j)
-                    val label = option.getString("label")
-                    add(InputOption(label, option.optString("value", label), option.optString("description")))
-                }
-            }
             add(InputQuestion(
                 id = q.getString("id"),
                 header = q.optString("header"),
                 question = q.getString("question"),
-                options = options,
+                options = parseOptions(q.optJSONArray("options")),
                 multiSelect = q.optBoolean("multiSelect"),
                 minSelections = if (q.isNull("minSelections")) null else q.getInt("minSelections"),
                 allowCustomAnswer = q.optBoolean("allowCustomAnswer", true),

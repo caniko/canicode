@@ -32,6 +32,60 @@ class ProjectionModelsTest {
     }
 
     @Test
+    fun forkHistoryPrecedesChildRowsAndCannotAnswerParentRequests() {
+        val local = """{"id":"a","type":"assistant_message","ordinal":0,"text":"child"}"""
+        val detail = ProjectionParser.parseThreadDetailSnapshot("env", """
+            {"projection":{"thread":{"id":"child"},"turnItems":[$local],"visibleTurnItems":[
+                {"position":0,"visibility":"inherited","sourceThreadId":"parent",
+                 "item":{"id":"a","ordinal":10,"type":"user_message","text":"parent"}},
+                {"position":1,"visibility":"inherited","sourceThreadId":"parent",
+                 "item":{"id":"b","ordinal":11,"type":"approval_request","requestId":"old"}},
+                {"position":2,"visibility":"local","item":$local}
+            ]}}
+        """)
+        assertEquals("parent", (detail.rows.first() as TimelineRowProjection.UserMessageRow).text)
+        assertTrue(detail.rows[1] is TimelineRowProjection.SystemNoticeRow)
+        assertEquals("child", (detail.rows.last() as TimelineRowProjection.AssistantMessageRow).text)
+        assertEquals(3, detail.rows.map { it.stableKey }.distinct().size)
+    }
+
+    @Test
+    fun operatorAnswersTargetTheNestedRequestWithTypedFieldsAndRetireOnUpdate() {
+        fun item(status: String) = """{"type":"operator_request","id":"turn-item","request":{
+            "requestId":"operator-id","kind":"custom","status":"$status","title":"Choose a target",
+            "reason":"Build needs a target","surfaces":{"inlineForm":{"fields":[
+                {"id":"target","type":"text","label":"Target","required":true},
+                {"id":"notify","type":"boolean","label":"Notify","defaultValue":false},
+                {"id":"systems","type":"multiselect","label":"Systems","defaultValue":["linux"]}
+            ]}}}}"""
+        val detail = ProjectionParser.parseThreadDetailSnapshot("env",
+            """{"projection":{"thread":{"id":"t"},"turnItems":[${item("active")}]}}""")
+        val request = (detail.rows.single() as TimelineRowProjection.ApprovalOrOpRow).request
+        assertEquals("Choose a target", request.title)
+        assertEquals("Build needs a target", request.summary)
+        val operator = requireNotNull(request.operator)
+        assertTrue(operator.pending)
+        val form = requireNotNull(operator.form)
+        assertNull(form.answers(emptyMap()))
+        val answers = form.answers(mapOf("target" to InputAnswer(text = "debug")))
+        val response = RequestResponse.Operator(operator.turnItemId, "submitted", answers = answers)
+        val command = response.command(detail.threadId, request.requestId)
+        assertEquals("operatorRequests.answer", response.rpcTag)
+        assertEquals("operator-id", command.getString("requestId"))
+        assertEquals("turn-item", command.getString("turnItemId"))
+        assertEquals("submitted", command.getString("status"))
+        assertFalse(command.has("decision") || command.has("commandId") || command.has("type"))
+        assertEquals("debug", command.getJSONObject("answers").getString("target"))
+        assertEquals(false, command.getJSONObject("answers").get("notify"))
+        assertEquals("linux", command.getJSONObject("answers").getJSONArray("systems").getString(0))
+        val updated = ProjectionParser.applyThreadStreamValue(detail, JSONObject(
+            """{"kind":"event","sequence":1,"event":{"type":"turn-item.updated","payload":${item("submitted")}}}""",
+        ))
+        val closed = (updated.rows.single() as TimelineRowProjection.ApprovalOrOpRow).request
+        assertFalse(requireNotNull(closed.operator).pending)
+    }
+
+    @Test
     fun userInputSendsAnswersByQuestionIdAndRetiresResolvedRequests() {
         val item = """{"type":"user_input_request","id":"i","requestId":"req","status":"waiting","questions":[
             {"id":"target","header":"Build","question":"Which target?","options":[
@@ -158,5 +212,10 @@ class ProjectionModelsTest {
         val merged = ProjectionParser.mergeEarlierHistoryPage(detail, earlierPage)
         assertFalse(merged.hasMoreHistory)
         assertEquals(listOf("item:i-1", "item:i-2", "item:i-3"), merged.rows.map { it.stableKey })
+        val live = ProjectionParser.applyThreadStreamValue(merged, JSONObject(
+            """{"kind":"event","sequence":21,"event":{"type":"turn-item.updated",
+               "payload":{"id":"i-3","ordinal":3,"type":"assistant_message","text":"Newer reply"}}}""",
+        ))
+        assertEquals("Newer reply", (live.rows.last() as TimelineRowProjection.AssistantMessageRow).text)
     }
 }

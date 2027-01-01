@@ -1652,7 +1652,7 @@ return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)
         self.assert_no_page_errors("plan check/prepare")
         self.assert_no_external("plan check/prepare")
 
-        # Execution run drawer: list, get revision 0 snapshot, then real revision 2 delta.
+        # The gate and node arrive in separate revisions after the initial snapshot.
         self.click_button_text("Execution run", exact=True, scope=".studio")
         self.wait_exists(".runs", timeout=15.0)
         self.wait_status("executionRuns.list called", lambda s: s["execution_runs"]["list_calls"] >= 1)
@@ -1681,6 +1681,8 @@ return {x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2)
         self.eq(changed["peakTokensObserved"], 123456, "delta changed node peak tokens")
         self.wait("RunDrawer revision 2 applied", lambda: "Running · revision 2" in self.text(".runs"), timeout=20.0)
         self.wait("RunDrawer T0 passed node", lambda: "T0 · Passed · 123456 tokens" in self.text(".runs"), timeout=20.0)
+        self.check("review · Satisfied" in self.text(".runs"), "gate from revision 1 lost")
+        self.check("build · Approved · 1/1 approved" in self.text(".runs"), "phase update missing")
         self.assert_no_page_errors("run drawer")
         self.assert_no_external("run drawer")
         self.meta["plan"] = {

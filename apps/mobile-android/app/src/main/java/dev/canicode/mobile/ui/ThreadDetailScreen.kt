@@ -192,7 +192,9 @@ fun ThreadDetailScreen(
                         is TimelineRowProjection.FileChangeDiffRow -> DiffCard(row)
                         is TimelineRowProjection.ApprovalOrOpRow -> {
                             val request = row.request
-                            if (request.questions != null) {
+                            if (request.operator != null) {
+                                OperatorCard(request) { onResponse(request.requestId, it) }
+                            } else if (request.questions != null) {
                                 UserInputCard(request.questions) { onResponse(request.requestId, it) }
                             } else {
                                 ApprovalCard(request, onDecision = { id, decision ->

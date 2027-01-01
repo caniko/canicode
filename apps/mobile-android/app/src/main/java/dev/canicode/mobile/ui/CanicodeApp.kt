@@ -536,7 +536,7 @@ private fun ReadyAppContent(
                         scope.launch {
                             val frame = ProjectionParser.buildRpcRequestFrame(
                                 id = responseId,
-                                tag = "orchestration.dispatchCommand",
+                                tag = response.rpcTag,
                                 payload = response.command(detail.threadId, reqId),
                             )
                             if (runCatching { conn.send(frame) }.isFailure) {

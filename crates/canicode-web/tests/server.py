@@ -597,13 +597,23 @@ def execution_run_snapshot() -> dict:
         "updatedAt": "2026-12-28T00:00:00.000Z",
         "completedAt": None,
         "nodes": {"T0": run_node("running", None, 110000)},
+        "repositories": [{"repoId": "app", "workspaceRoot": "/work/app", "access": "read_write"}],
+        "phaseStates": [execution_phase("active")],
+    }
+
+
+def execution_phase(status: str) -> dict:
+    return {
+        "phaseId": "build", "ordinal": 0, "status": status, "totalThreads": 1,
+        "approvedThreads": int(status == "approved"), "unconfirmedStopThreads": [],
     }
 
 
 def execution_run_delta() -> dict:
-    """Revision 2 delta after the revision 0 snapshot: T0 transitions to passed."""
+    """Revision 2: T0 passes after the external gate opens."""
     return {
         "run": execution_run_summary(2),
+        "phaseStates": [execution_phase("approved")],
         "changedNodes": [
             run_node("passed", "2026-12-28T00:12:00.000Z", 123456),
         ],
@@ -2008,11 +2018,21 @@ class FixtureState:
                 with self.lock:
                     self.execution_runs_events_calls += 1
                     self.other_subs.append({"conn": conn, "requestId": request_id, "tag": tag})
+                    events = []
                     if emit:
-                        self.execution_runs_events_emitted += 1
-                        self.execution_runs_event_payloads.append(copy.deepcopy(delta))
-                if emit:
-                    self.send_chunk(conn, request_id, [delta])
+                        if after is None or after < 1:
+                            events.append({
+                                "run": execution_run_summary(1), "changedNodes": [],
+                                "externalGates": [{
+                                    "gateId": "review", "status": "satisfied", "resolvedBy": "reviewer",
+                                    "actorKind": "operator", "resolvedAt": "2026-12-28T00:01:00.000Z",
+                                }],
+                            })
+                        events.append(delta)
+                        self.execution_runs_events_emitted += len(events)
+                        self.execution_runs_event_payloads.extend(copy.deepcopy(events))
+                if events:
+                    self.send_chunk(conn, request_id, events)
                 # Keep the revision stream open after the real delta.
                 return
             if tag in (
