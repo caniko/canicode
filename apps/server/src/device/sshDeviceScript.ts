@@ -189,10 +189,11 @@ async function install(name, version, entry) {
     }
     return false;
   }
+  // The SSH shell prepends the chosen SDK, but a default SDK can be empty.
   const sdk = process.env.ANDROID_HOME;
-  const adb = sdk && path.isAbsolute(sdk) ? path.join(sdk, 'platform-tools', 'adb') : onPath('adb');
-  const androidReason = !adb ? 'Android SDK was not found. Install it with Android Studio or set ANDROID_HOME on the SSH host.'
-    : !executable(adb) ? 'Android SDK Platform-Tools are missing from ' + sdk + '. Install them in Android Studio SDK Manager.'
+  const sdkAdb = sdk && path.isAbsolute(sdk) && path.join(sdk, 'platform-tools', 'adb');
+  const adb = sdkAdb && executable(sdkAdb) ? sdkAdb : onPath('adb');
+  const androidReason = !adb ? 'Android SDK Platform-Tools are missing. Install them or set ANDROID_HOME on the SSH host.'
     : run(adb, ['version']).status !== 0 ? 'adb failed to run. Reinstall Android SDK Platform-Tools.'
     : null;
   const android = androidReason === null;

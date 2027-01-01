@@ -47,6 +47,7 @@ it.live.each([
   "23.0",
   "latest",
   "PATH",
+  "PATH SDK with empty default",
   "legacy",
   "adb sibling",
   "emulator sibling",
@@ -62,6 +63,8 @@ it.live.each([
     const home = yield* fs.makeTempDirectoryScoped({ prefix: "ssh-preflight-" });
     const sdk = `${home}/SDK with 'quotes'`;
     const bin = `${home}/.local/bin`;
+    const pathSdk = layout === "PATH SDK with empty default";
+    if (pathSdk) yield* fs.makeDirectory(`${home}/Android/Sdk`, { recursive: true });
     const executable = Effect.fnUntraced(function* (dir: string, name: string, body: string) {
       yield* fs.makeDirectory(dir, { recursive: true });
       yield* fs.writeFileString(`${dir}/${name}`, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -106,7 +109,7 @@ Tag/ABI: default/x86_64'`;
       yield* fs.writeFileString(`${sdk}/cmdline-tools`, "");
     else if (layout !== "missing avdmanager" && layout !== "platform-tools only") {
       const root = sibling ? `${home}/other` : sdk;
-      const version = sibling || layout === "missing adb" ? "23.0" : layout;
+      const version = sibling || pathSdk || layout === "missing adb" ? "23.0" : layout;
       yield* executable(`${root}/cmdline-tools/${version}/bin`, "avdmanager", profile);
     }
     if (layout === ".backup") {
@@ -114,6 +117,12 @@ Tag/ABI: default/x86_64'`;
       yield* executable(home, "avdmanager", profile); // Relative PATH entries are not SDK roots.
     }
 
+    const env = {
+      HOME: home,
+      JAVA_HOME: home,
+      PATH: pathSdk ? `${sdk}/platform-tools:${sdk}/emulator` : ".",
+      ANDROID_HOME: pathSdk ? "" : sdk,
+    };
     const local = yield* ChildProcessSpawner.ChildProcessSpawner;
     const ssh = ChildProcessSpawner.make((cmd) => {
       if (cmd._tag !== "StandardCommand" || cmd.command !== "ssh") return Effect.die(cmd);
@@ -125,7 +134,7 @@ Tag/ABI: default/x86_64'`;
           ...cmd.options,
           cwd: home,
           extendEnv: tunnel,
-          env: tunnel ? {} : { HOME: home, PATH: ".", ANDROID_HOME: sdk, JAVA_HOME: home },
+          env: tunnel ? {} : env,
         }),
       );
     });
