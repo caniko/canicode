@@ -1,5 +1,6 @@
 package dev.canicode.mobile.data
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,6 +13,23 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], manifest = Config.NONE)
 
 class ProjectionModelsTest {
+    @Test
+    fun liveTurnItemsReplaceStreamingRowsWithoutReplayingStaleUpdates() {
+        val initial = ProjectionParser.parseThreadDetailSnapshot(
+            "env",
+            """{"snapshotSequence":7,"projection":{"thread":{"id":"t"},"turnItems":[]}}""",
+        )
+        fun update(sequence: Long, text: String) = JSONObject(
+            """{"kind":"event","sequence":$sequence,"event":{"type":"turn-item.updated",
+                "payload":{"type":"assistant_message","id":"a","ordinal":1,"text":"$text"}}}""",
+        )
+        val first = ProjectionParser.applyThreadStreamValue(initial, update(8, "Hel"))
+        val last = ProjectionParser.applyThreadStreamValue(first, update(9, "Hello"))
+        assertEquals("Hello", (last.rows.single() as TimelineRowProjection.AssistantMessageRow).text)
+        assertEquals(9L, last.sequence)
+        assertEquals(last, ProjectionParser.applyThreadStreamValue(last, update(8, "Hel")))
+    }
+
     @Test
     fun parsesShellAndThreadSnapshotsWithStableKeysGapPagingDiffsAndApprovals() {
         val shellJson = """

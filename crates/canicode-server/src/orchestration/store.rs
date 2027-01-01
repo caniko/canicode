@@ -2129,6 +2129,24 @@ impl OrchestrationStore {
             .await
     }
 
+    pub(crate) async fn thread_snapshot(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<Option<(OrchestrationV2ThreadProjection, u64)>, StoreError> {
+        self.storage
+            .read(move |conn| {
+                // A pooled WAL reader alone does not pin the snapshot across SELECTs.
+                let tx = conn.unchecked_transaction()?;
+                let Some(projection) = load_thread_projection_in_conn(&tx, &thread_id)? else {
+                    return Ok(None);
+                };
+                let sequence = latest_sequence_in_conn(&tx, Some(&thread_id))?;
+                tx.commit()?;
+                Ok(Some((projection, sequence)))
+            })
+            .await
+    }
+
     pub async fn load_thread_projection(
         &self,
         thread_id: &ThreadId,

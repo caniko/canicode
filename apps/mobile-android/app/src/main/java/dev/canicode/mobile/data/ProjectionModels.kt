@@ -286,11 +286,11 @@ object ProjectionParser {
         return when (value.optString("kind", "")) {
             "snapshot" -> parseThreadDetailSnapshot(current.environmentId, value.toString())
             "event" -> {
-                val seq = maxOf(current.sequence, value.optLong("sequence", current.sequence))
+                val seq = value.optLong("sequence", current.sequence)
+                if (seq <= current.sequence) return current
                 val ev = value.optJSONObject("event") ?: return current.copy(sequence = seq)
-                val evType = ev.optString("type", "")
-                val itemObj = ev.optJSONObject("item") ?: ev.optJSONObject("turnItem")
-                if (itemObj != null && (evType.contains("turn-item") || evType.contains("message"))) {
+                if (ev.optString("type") == "turn-item.updated") {
+                    val itemObj = ev.optJSONObject("payload") ?: return current.copy(sequence = seq)
                     val parsed = parseTurnItems(JSONArray().put(itemObj)).firstOrNull()
                         ?: return current.copy(sequence = seq)
                     val merged = current.rows

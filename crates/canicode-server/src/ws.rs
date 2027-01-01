@@ -4887,29 +4887,34 @@ async fn run_stream_rpc(
                         return;
                     }
                 }
-            } else if let Ok(Some(proj)) = state
-                .orchestration
-                .store
-                .load_thread_projection(&input.thread_id)
-                .await
-            {
-                last_seq = state
-                    .orchestration
-                    .store
-                    .latest_sequence(Some(input.thread_id.clone()))
-                    .await
-                    .unwrap_or(0);
-                let item = OrchestrationV2ThreadStreamItem::Snapshot {
-                    snapshot_sequence: last_seq,
-                    projection: Box::new(proj),
-                    history_cursor: OptionalNullable::Absent,
-                    has_more_history: Some(false),
-                    latest_local_turn_ordinal: OptionalNullable::Absent,
-                    turn_items_omit_local_visible: None,
-                    id_table: None,
-                };
-                if let Ok(v) = serde_json::to_value(item) {
-                    values.push(v);
+            } else {
+                match state.orchestration.store.thread_snapshot(input.thread_id.clone()).await {
+                    Ok(Some((projection, sequence))) => {
+                        last_seq = sequence;
+                        let item = OrchestrationV2ThreadStreamItem::Snapshot {
+                            snapshot_sequence: sequence,
+                            projection: Box::new(projection),
+                            history_cursor: OptionalNullable::Absent,
+                            has_more_history: Some(false),
+                            latest_local_turn_ordinal: OptionalNullable::Absent,
+                            turn_items_omit_local_visible: None,
+                            id_table: None,
+                        };
+                        if let Ok(v) = serde_json::to_value(item) {
+                            values.push(v);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let _ = out_tx
+                            .send(serialize_server_frame(&make_exit_tag(
+                                request_id,
+                                "OrchestrationSubscribeError",
+                                &err.to_string(),
+                            )))
+                            .await;
+                        return;
+                    }
                 }
             }
 
@@ -7661,7 +7666,8 @@ mod tests {
         assert_eq!(create["exit"]["value"]["sequence"], json!(3));
 
         for op in ["pin", "unpin"] {
-            let res = serde_json::to_value(
+            let (snapshot, response) = tokio::join!(
+                state.orchestration.store.thread_snapshot(ThreadId::new("parity-thread").unwrap()),
                 dispatch_unary_rpc(
                     RpcRequestId::String(op.into()),
                     WS_METHOD_ORCHESTRATION_DISPATCH_COMMAND,
@@ -7673,9 +7679,11 @@ mod tests {
                     &session,
                     &state,
                 )
-                .await,
-            )
-            .unwrap();
+            );
+            let (projection, sequence) = snapshot.unwrap().unwrap();
+            let pinned = matches!(projection.thread.pinned_at, OptionalNullable::Value(_));
+            assert_eq!(pinned, sequence == 4, "only revision 4 is pinned");
+            let res = serde_json::to_value(response).unwrap();
             assert_eq!(res["exit"]["_tag"], json!("Success"));
             let snapshot = build_shell_snapshot(&state.storage).await.unwrap();
             let shell = serde_json::to_value(&snapshot.threads[0]).unwrap();

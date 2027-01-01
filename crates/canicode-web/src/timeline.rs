@@ -14,8 +14,45 @@ fn upsert(rows:&mut Vec<TimelineRowModel>,item:&Value){
     let r=row(item);
     if let Some(old)=rows.iter_mut().rev().find(|v|v.id==r.id){*old=r}else{rows.push(r)}
 }
+#[derive(Default)]
+struct WorkItems {
+    other: Vec<Value>,
+    requests: std::collections::BTreeMap<String, Value>,
+    closed: std::collections::BTreeSet<String>,
+}
+
+impl WorkItems {
+    fn runtime(&mut self, request: &Value) {
+        let id = text(request, "id");
+        if text(request, "status") != "pending" || request["responseCapability"]["type"] == "not_resumable" {
+            self.closed.insert(id.to_owned());
+            self.requests.remove(id);
+        } else if !self.closed.contains(id) {
+            self.requests.entry(id.to_owned()).or_insert_with(|| request.clone());
+        }
+    }
+
+    fn turn(&mut self, item: &Value, live: bool) {
+        match text(item, "type") {
+            "approval_request" | "user_input_request" => {
+                let id = text(item, "requestId");
+                if matches!(text(item, "status"), "completed" | "cancelled" | "interrupted" | "failed") {
+                    self.requests.remove(id);
+                } else if !id.is_empty() && !self.closed.contains(id) {
+                    self.requests.insert(id.to_owned(), item.clone());
+                }
+            }
+            "todo_list" | "subagent" | "file_change" | "operator_request" => {
+                if live { self.other.retain(|v| v["id"] != item["id"]); }
+                self.other.push(item.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
 fn refresh(state:&mut ClientState){if !state.search_query.is_empty(){let query=state.search_query.clone();reduce(state,ClientAction::SetSearchQuery{query});}}
-async fn stream(a:App,mut state:Signal<ClientState>,mut cursor:Signal<String>,mut extras:Signal<Vec<Value>>)->Result<(),String>{
+async fn stream(a:App,mut state:Signal<ClientState>,mut cursor:Signal<String>,mut extras:Signal<WorkItems>)->Result<(),String>{
     let thread=a.thread.peek().clone();if thread.is_empty(){return Ok(())}
     let peer=a.peer.peek().clone();
     let mut sub=if peer.is_empty(){a.client().subscribe("orchestration.subscribeThread",json!({"threadId":thread,"acceptBoundedSnapshot":true,"requestCompletionMarker":true}))}else{a.client().subscribe("peerLinks.subscribeThread",json!({"environmentId":peer,"threadId":thread}))};
@@ -28,18 +65,25 @@ async fn stream(a:App,mut state:Signal<ClientState>,mut cursor:Signal<String>,mu
                 expand_record_id_table(&mut v,Some("projection"));
                 sequence=v["snapshotSequence"].as_u64().unwrap_or_default();cursor.set(text(&v,"historyCursor").into());
                 let p=&v["projection"];
-                s.timeline_rows=list(&p["visibleTurnItems"]).iter().map(|v|row(&v["item"])).collect();
-                if p.get("visibleTurnItems").is_none(){s.timeline_rows=list(&p["turnItems"]).iter().map(row).collect()}
-                extras.set(["runtimeRequests","subagents","plans"].iter().flat_map(|key|list(&p[key])).filter(|v|!matches!(text(v,"status"),"resolved"|"cancelled")).cloned().collect());
-                for item in list(&p["visibleTurnItems"]){if matches!(text(&item["item"],"type"),"todo_list"|"subagent"|"file_change"|"operator_request"){extras.write().push(item["item"].clone());}}
+                let mut work = WorkItems::default();
+                work.other.extend(["subagents","plans"].iter().flat_map(|key|list(&p[key])).filter(|v|!matches!(text(v,"status"),"resolved"|"cancelled")).cloned());
+                for request in list(&p["runtimeRequests"]) { work.runtime(request); }
+                let items = p.get("visibleTurnItems").unwrap_or(&p["turnItems"]);
+                s.timeline_rows = list(items).iter().map(|entry| {
+                    let item = entry.get("item").unwrap_or(entry);
+                    work.turn(item, false);
+                    row(item)
+                }).collect();
+                extras.set(work);
             },
             "event"=>{
                 let next=v["sequence"].as_u64().unwrap_or(sequence+1);if next<=sequence{continue}sequence=next;
                 let event=&v["event"];let data=&event["payload"];
                 match text(event,"type"){
-                    "turn-item.updated"=>{upsert(&mut s.timeline_rows,data);if matches!(text(data,"type"),"todo_list"|"subagent"|"file_change"|"approval_request"|"user_input_request"|"operator_request"){extras.write().retain(|v|v["id"]!=data["id"]);extras.write().push(data.clone())}},
-                    "runtime-request.opened"|"runtime-request.updated"|"subagent.updated"=>{extras.write().retain(|v|v["id"]!=data["id"]);extras.write().push(data.clone())},
-                    "runtime-request.resolved"=>extras.write().retain(|v|v["id"]!=data["id"]),_=>continue,
+                    "turn-item.updated"=>{upsert(&mut s.timeline_rows,data);extras.write().turn(data,true)},
+                    "runtime-request.opened"|"runtime-request.updated"|"runtime-request.resolved"=>extras.write().runtime(data),
+                    "subagent.updated"=>{let mut work=extras.write();work.other.retain(|v|v["id"]!=data["id"]);work.other.push(data.clone())},
+                    _=>continue,
                 }
             },_=>continue
         }
@@ -70,7 +114,7 @@ fn step(mut state:Signal<ClientState>,forward:bool){
 }
 #[component]
 pub fn Timeline()->Element{
-    let mut a=use_context::<App>();let mut state=use_signal(ClientState::default);let cursor=use_signal(String::new);let mut loading=use_signal(||false);let extras=use_signal(Vec::new);
+    let mut a=use_context::<App>();let mut state=use_signal(ClientState::default);let cursor=use_signal(String::new);let mut loading=use_signal(||false);let extras=use_signal(WorkItems::default);
     use_future(move ||async move{if let Err(e)=stream(a,state,cursor,extras).await{a.report(e)}});
     use_effect(move ||{
         if *a.find.read() && let Some(input)=element::<web_sys::HtmlInputElement>("search"){
@@ -93,7 +137,8 @@ pub fn Timeline()->Element{
                     for block in &r.blocks{if let TimelineBlock::MarkdownText{text}=block{Rich{body:text.clone()}}}
                 }
             }
-            for item in extras.read().iter(){WorkItem{item:item.clone()}}
+            for item in &extras.read().other {WorkItem{item:item.clone()}}
+            for (id,item) in &extras.read().requests {WorkItem{key:"{id}",item:item.clone()}}
         }
     }
 }
@@ -112,8 +157,8 @@ fn WorkItem(item:Value)->Element{
     let data=serde_json::to_string_pretty(&item).unwrap_or_default();
     rsx!{article{details{summary{"{title} · {text(&item,\"status\")}"}pre{"{data}"}}
         if operate && !matches!(text(&item,"status"),"completed"|"resolved"|"cancelled"){
-            if request.contains("approval") {button{onclick:move |_|accept("accept",None),"Approve once"}button{onclick:move |_|decline("decline",None),"Decline"}}
-            if request.contains("user_input")||request=="user-input" {input{aria_label:"Answer",oninput:move |e|answer.set(e.value())}
+            if kind=="approval_request" {button{onclick:move |_|accept("accept",None),"Approve once"}button{onclick:move |_|decline("decline",None),"Decline"}}
+            if kind=="user_input_request" && !text(&item["questions"][0],"id").is_empty() {input{aria_label:"Answer",oninput:move |e|answer.set(e.value())}
                 {let question=text(&item["questions"][0],"id").to_owned();rsx!{button{onclick:move |_|respond("",Some(json!({(question.clone()):answer()}))),"Answer"}}}}
         }
     }}

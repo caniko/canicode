@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{cell::OnceCell, collections::BTreeSet, rc::Rc};
 
 use canicode_protocol::composer_draft::{
     COMPOSER_DRAFT_SYNC_BATCH_LIMIT, ComposerDraftsStreamEvent, SyncedComposerDraftAttachment,
@@ -78,35 +78,44 @@ impl Target {
     }
 }
 
+// The actor assigns the wire timestamp after queued edits, possibly after Send was clicked.
+#[derive(Clone, Default)]
+pub struct Revision(Rc<OnceCell<(u64, TrimmedNonEmptyString)>>);
+
+impl Revision {
+    fn bind(&self, record: &Record) {
+        self.0.get_or_init(|| (record.updated_at_ms, record.origin_client_id.clone()));
+    }
+
+    fn matches(&self, record: &Record) -> bool {
+        self.0.get().is_some_and(|(time, origin)| {
+            *time == record.updated_at_ms && origin == &record.origin_client_id
+        })
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 pub enum Input {
     Select(Target),
-    Edit(Target, String, Vec<Value>),
-    Sent(Target),
+    Edit(Target, String, Vec<Value>, Revision),
+    Sent(Target, Revision),
+    Retry,
     Remote(Value),
     Ack(u64, Result<Value, String>),
 }
 
 pub enum Output {
-    Restore(Target, String, Vec<Value>),
+    Restore(Target, String, Vec<Value>, Revision),
+    Retry(i32),
     Saved(Target),
     Sync(u64, Value),
     Error(String),
 }
 
 fn now() -> u64 { js_sys::Date::now() as u64 }
-
-fn client_origin() -> String {
-    const KEY: &str = "canicode_web_draft_origin_v1";
-    if let Ok(Some(storage)) = crate::app::window().local_storage() {
-        if let Ok(Some(origin)) = storage.get_item(KEY) && !origin.trim().is_empty() {
-            return origin;
-        }
-        let origin = rpc::id();
-        let _ = storage.set_item(KEY, &origin);
-        return origin;
-    }
-    rpc::id()
-}
 
 struct Actor {
     engine: ComposerDraftSyncEngine,
@@ -116,6 +125,8 @@ struct Actor {
     active: Option<(Target, Key)>,
     sent: Vec<Record>,
     serial: u64,
+    retry_ms: i32,
+    retry_pending: bool,
     restore: bool,
     dirty: bool,
 }
@@ -129,7 +140,7 @@ impl Actor {
                 self.restore = true;
                 return Ok(());
             }
-            Input::Edit(target, prompt, files) => {
+            Input::Edit(target, prompt, files, revision) => {
                 let key = target.key(&self.env)?;
                 let mut payload = match self.engine.get_record(&self.env, &key).and_then(|r| r.payload.as_ref()) {
                     Some(p) => p.clone(),
@@ -145,16 +156,20 @@ impl Actor {
                     Target::Thread(id) => ThreadId::new(id)?,
                     Target::Project(_) => payload.new_target.as_ref().ok_or("Missing draft project")?.thread_id.clone(),
                 };
-                self.engine.record_local_edit(LocalDraftEdit {
+                let edit = self.engine.record_local_edit(LocalDraftEdit {
                     draft_key: key, kind: payload.kind, environment_id: self.env.clone(),
                     thread_id, payload, now_ms: now(),
                 });
+                revision.bind(&edit.record);
                 self.dirty = true;
                 return Ok(());
             }
-            Input::Sent(target) => {
+            Input::Sent(target, revision) => {
                 let key = target.key(&self.env)?;
-                if let Some(record) = self.engine.get_record(&self.env, &key) {
+                if let Some(record) = self.engine.get_record(&self.env, &key)
+                    && record.payload.is_some() && revision.matches(record)
+                {
+                    self.restore |= self.active.as_ref().is_some_and(|(_, active)| active == &key);
                     // Queue the tombstone behind any in-flight edit. The engine
                     // otherwise returns an immediate send and clears its dirty bit.
                     self.engine.record_local_tombstone(LocalDraftTombstone {
@@ -164,6 +179,10 @@ impl Actor {
                     }, &BTreeSet::new());
                     self.dirty = true;
                 }
+                return Ok(());
+            }
+            Input::Retry => {
+                self.retry_pending = false;
                 return Ok(());
             }
             Input::Remote(value) => {
@@ -180,9 +199,11 @@ impl Actor {
                     Ok(records) => records,
                     Err(error) => {
                         self.engine.requeue_outbound(&self.env, &sent);
+                        self.retry_ms = (self.retry_ms * 2).clamp(1000, 30_000);
                         return Err(error);
                     }
                 };
+                self.retry_ms = 0;
                 self.engine.acknowledge_sync_result(&self.env, &sent, &records, now())
             }
         };
@@ -198,17 +219,21 @@ impl Actor {
 
     fn restore(&self) -> Result<Option<Output>, String> {
         let Some((target, key)) = &self.active else { return Ok(None) };
-        let payload = self.engine.get_record(&self.env, key).and_then(|r| r.payload.as_ref());
+        let revision = Revision::default();
+        let payload = self.engine.get_record(&self.env, key).and_then(|record| {
+            revision.bind(record);
+            record.payload.as_ref()
+        });
         let (prompt, files) = match payload {
             None => (String::new(), Vec::new()),
             Some(p) => (p.prompt.clone(), p.attachments.iter().map(serde_json::to_value)
                 .collect::<Result<_, _>>().map_err(|e| e.to_string())?),
         };
-        Ok(Some(Output::Restore(target.clone(), prompt, files)))
+        Ok(Some(Output::Restore(target.clone(), prompt, files, revision)))
     }
 
     fn sync(&mut self) -> Option<Output> {
-        if !self.sent.is_empty() || !self.live.initialized { return None }
+        if self.retry_pending || !self.sent.is_empty() || !self.live.initialized { return None }
         let mut batch = self.engine.take_pending_outbound(&self.operable).remove(&self.env)?;
         if batch.len() > COMPOSER_DRAFT_SYNC_BATCH_LIMIT {
             self.engine.requeue_outbound(&self.env, &batch[COMPOSER_DRAFT_SYNC_BATCH_LIMIT..]);
@@ -222,7 +247,7 @@ impl Actor {
 
 pub async fn run(env: EnvironmentId, operable: bool, mut input: Receiver<Input>, mut emit: impl FnMut(Output)) {
     let store = IndexedDbCacheStore::default();
-    let mut engine = match ComposerDraftSyncEngine::new(client_origin()) {
+    let mut engine = match ComposerDraftSyncEngine::new(rpc::id()) {
         Ok(engine) => engine,
         Err(error) => return emit(Output::Error(error.into())),
     };
@@ -232,15 +257,18 @@ pub async fn run(env: EnvironmentId, operable: bool, mut input: Receiver<Input>,
     let mut actor = Actor {
         engine, operable: operable.then(|| env.clone()).into_iter().collect(), env,
         live: Default::default(), active: None, sent: vec![], serial: 0, restore: false, dirty: false,
+        retry_ms: 0, retry_pending: false,
     };
     while let Some(first) = input.recv().await {
         let mut next = Some(first);
-        let mut sync = true;
         // Drain edits that arrived during storage I/O before restoring the selected target.
         loop {
             while let Some(event) = next.take().or_else(|| input.try_recv()) {
                 if let Err(error) = actor.apply(event) {
-                    sync = false;
+                    if actor.retry_ms > 0 && !actor.retry_pending && actor.sent.is_empty() {
+                        actor.retry_pending = true;
+                        emit(Output::Retry(actor.retry_ms));
+                    }
                     emit(Output::Error(error));
                 }
             }
@@ -261,6 +289,6 @@ pub async fn run(env: EnvironmentId, operable: bool, mut input: Receiver<Input>,
             }
         }
         if !actor.dirty && let Some((target, _)) = &actor.active { emit(Output::Saved(target.clone())) }
-        if sync && let Some(output) = actor.sync() { emit(output) }
+        if let Some(output) = actor.sync() { emit(output) }
     }
 }

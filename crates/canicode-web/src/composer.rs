@@ -1,4 +1,4 @@
-use crate::{app::*,drafts::Input,locale::Msg,rpc::{self,Reply},source};
+use crate::{app::*,drafts::{Input,Revision},locale::Msg,rpc::{self,Reply},source};
 use canicode_protocol::rpc::{is_valid_attachment_upload_relative_url,is_valid_asset_relative_url};
 use dioxus::prelude::*;
 use serde_json::{json,Value};
@@ -13,23 +13,24 @@ extern "C" {
 }
 #[derive(Default)]
 pub struct Draft{
-    prompt:String, files:Vec<Value>, pub saved:bool, revision:u64,
+    prompt:String, files:Vec<Value>, pub saved:bool, revision:Revision,
     folded:bool,
-    busy:bool, held:bool, voice:bool, reading:bool,
+    busy:Option<Revision>, held:bool, voice:bool, reading:bool,
 }
 impl Draft{
-    pub fn restore(&mut self,prompt:String,files:Vec<Value>){
+    pub fn restore(&mut self,prompt:String,files:Vec<Value>,revision:Revision){
+        self.revision=revision;
         if self.prompt!=prompt || self.files!=files {
-            self.revision+=1;self.folded=prompt.len()>=source::PASTE;self.prompt=prompt;self.files=files;
+            self.folded=prompt.len()>=source::PASTE;self.prompt=prompt;self.files=files;
         }
         self.saved=true;
     }
-    fn blocked(&self)->bool{self.held||self.voice||self.busy||self.reading}
+    fn blocked(&self)->bool{self.held||self.voice||self.busy.is_some()||self.reading}
 }
 fn persist(mut a:App){
     let key=a.key();
-    let mut d=a.draft.write();d.saved=false;d.revision+=1;
-    a.drafts.peek().send(Input::Edit(key,d.prompt.clone(),d.files.clone()));
+    let mut d=a.draft.write();d.saved=false;d.revision=Revision::default();
+    a.drafts.peek().send(Input::Edit(key,d.prompt.clone(),d.files.clone(),d.revision.clone()));
 }
 async fn upload(a:App,name:String,mime_type:String,bytes:Vec<u8>,pasted:bool)->Reply{
     let kind=if mime_type.starts_with("image/") {"image"}else{"file"};
@@ -90,13 +91,13 @@ async fn read_plan(a:App,files:Vec<Value>)->Result<String,Msg>{
 }
 fn preview(mut a:App){
     if a.draft.peek().blocked() || a.project.peek().is_empty() || !a.thread.peek().is_empty(){return}
-    let target=a.key();let rev=a.draft.peek().revision;let files=a.draft.peek().files.clone();
+    let target=a.key();let rev=a.draft.peek().revision.clone();let files=a.draft.peek().files.clone();
     a.draft.write().reading=true;
     spawn(async move{
         let result=read_plan(a,files).await;
         if target!=a.key(){return}
         a.draft.write().reading=false;
-        if rev!=a.draft.peek().revision || a.draft.peek().blocked() || *a.studio.peek(){return}
+        if !rev.same(&a.draft.peek().revision) || a.draft.peek().blocked() || *a.studio.peek(){return}
         match result{Ok(s)=>a.plans(Some(s)),Err(m)=>a.report(a.tr(m))}
     });
 }
@@ -130,15 +131,18 @@ async fn dispatch(a:App,mut prompt:String,mut files:Vec<Value>,mode:ComposerDisp
     }
 }
 fn send(mut a:App,alternate:bool){
-    let (prompt,files,rev)={let d=a.draft.peek();if d.blocked() || (d.prompt.trim().is_empty()&&d.files.is_empty()) || !a.can("orchestration:operate"){return}(d.prompt.clone(),d.files.clone(),d.revision)};
-    let key=a.key();let mode=decision(a,alternate);a.draft.write().busy=true;
-    spawn(async move{
+    let (prompt,files,rev)={let d=a.draft.peek();if d.blocked() || (d.prompt.trim().is_empty()&&d.files.is_empty()) || !a.can("orchestration:operate"){return}(d.prompt.clone(),d.files.clone(),d.revision.clone())};
+    let key=a.key();let mode=decision(a,alternate);a.draft.write().busy=Some(rev.clone());
+    // The workspace outlives the composer when navigating to a peer or plan.
+    dioxus::core::Runtime::current().spawn(a.draft.origin_scope(),async move{
+        if a.key()!=key || !a.peer.peek().is_empty(){return}
         let result=dispatch(a,prompt,files,mode).await;
-        if a.key()!=key{return}
-        a.draft.write().busy=false;
+        if result.is_ok(){a.drafts.peek().send(Input::Sent(key.clone(),rev.clone()))}
+        if a.key()!=key || !a.draft.peek().busy.as_ref().is_some_and(|busy| busy.same(&rev)){return}
+        a.draft.write().busy=None;
         match result{
-            Ok(v) if a.draft.peek().revision==rev=>{
-                a.drafts.peek().send(Input::Sent(key));a.draft.set(Draft::default());
+            Ok(v) if rev.same(&a.draft.peek().revision)=>{
+                a.draft.set(Draft::default());
                 if let Some(id)=v["threadId"].as_str(){let project=a.project.peek().clone();a.select(String::new(),project,id.to_owned(),true)}
             },Err(e)=>a.report(e),_=>()
         }
@@ -164,19 +168,20 @@ pub fn Composer()->Element{
         }
     });
     let disabled=d.blocked()||a.project.read().is_empty()||(!source::has_text(&d.prompt)&&!d.files.iter().any(plan_file));
-    let send_disabled=d.busy||d.voice||d.reading||!a.can("orchestration:operate")||a.project.read().is_empty()||(d.prompt.trim().is_empty()&&d.files.is_empty());
+    let busy=d.busy.is_some();
+    let send_disabled=busy||d.voice||d.reading||!a.can("orchestration:operate")||a.project.read().is_empty()||(d.prompt.trim().is_empty()&&d.files.is_empty());
     let action=match decision(a,false){ComposerDispatchDecision::Auto=>"Send",ComposerDispatchDecision::Queue=>"Queue",ComposerDispatchDecision::Steer=>"Steer"};
     rsx!{section{class:"composer",aria_label:"Compose",
         if d.folded {
-            button{disabled:d.busy,onclick:move |_|a.draft.write().folded=false,"Pasted text · {d.prompt.len()} bytes · Edit"}
-            button{disabled:d.busy,onclick:move |_|{
+            button{disabled:busy,onclick:move |_|a.draft.write().folded=false,"Pasted text · {d.prompt.len()} bytes · Edit"}
+            button{disabled:busy,onclick:move |_|{
                 {let mut d=a.draft.write();d.prompt.clear();d.folded=false}persist(a)
             },"Remove pasted text"}
         }
         for (idx,file) in d.files.iter().enumerate(){
-            button{disabled:d.busy,onclick:move |_|{a.draft.write().files.remove(idx);persist(a)},"{text(file,\"name\")} ×"}
+            button{disabled:busy,onclick:move |_|{a.draft.write().files.remove(idx);persist(a)},"{text(file,\"name\")} ×"}
         }
-        textarea{id:"composer",placeholder:"Ask about this project…",aria_label:"Message",value:if d.folded{""}else{d.prompt.as_str()},"data-saved":d.saved.to_string(),readonly:d.busy,
+        textarea{id:"composer",placeholder:"Ask about this project…",aria_label:"Message",value:if d.folded{""}else{d.prompt.as_str()},"data-saved":d.saved.to_string(),readonly:busy,
             onpaste:move |e|{
                 if let Some(event)=e.downcast::<web_sys::Event>().and_then(|v|v.dyn_ref::<web_sys::ClipboardEvent>())
                     && let Some(data)=event.clipboard_data()

@@ -159,7 +159,14 @@ fn Workspace(initial:Initial)->Element{
     use_future(move ||{let input=rx.borrow_mut().take().unwrap();async move{
         let env=EnvironmentId::new(a.env.peek().clone()).unwrap();
         drafts::run(env,a.can("orchestration:operate"),input,move |output|match output{
-            Output::Restore(k,p,files) if k==a.key() && a.peer.peek().is_empty()=>{a.draft.write().restore(p,files)},
+            Output::Restore(k,p,files,rev) if k==a.key() && a.peer.peek().is_empty()=>{a.draft.write().restore(p,files,rev)},
+            Output::Retry(ms)=>{
+                let tx=a.drafts.peek().clone();
+                let retry=Closure::once_into_js(move ||tx.send(Input::Retry));
+                if window().set_timeout_with_callback_and_timeout_and_arguments_0(retry.unchecked_ref(),ms).is_err(){
+                    a.report("Could not schedule draft sync");
+                }
+            },
             Output::Saved(k) if k==a.key()=>a.draft.write().saved=true,
             Output::Sync(n,v)=>{spawn(async move{let result=a.client().call("composerDrafts.sync",v).await;a.drafts.peek().send(Input::Ack(n,result))});},
             Output::Error(e)=>a.report(e),_=>()
