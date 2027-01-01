@@ -583,7 +583,10 @@ export const DeviceSelection = Schema.Struct({
   serial: Schema.optional(TrimmedNonEmptyString),
   preferSerials: Schema.optional(
     Schema.Array(TrimmedNonEmptyString).check(
-      Schema.makeFilter((serials) => new Set(serials).size === serials.length || "Duplicate serial."),
+      Schema.makeFilter(
+        (serials) => new Set(serials).size === serials.length || "Duplicate serial.",
+        { toJsonSchema: () => ({ uniqueItems: true }) },
+      ),
     ),
   ),
   model: Schema.optional(TrimmedNonEmptyString),
@@ -622,17 +625,14 @@ export const DeviceMobileCapability = Schema.Literals([
 export type DeviceMobileCapability = typeof DeviceMobileCapability.Type;
 
 const DeviceToolOpenRequest = Schema.Struct({
-  deviceId: Schema.optional(
-    DeviceId.annotate({
-      description: "Device id from `device_list`. Without id or selection: booted or last used.",
-    }),
+  // optionalKey keeps the MCP JSON codec from treating an explicit null as omission.
+  deviceId: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/\S/u)).pipe(Schema.decodeTo(DeviceId)),
   ),
-  selection: Schema.optional(
-    DeviceSelection.annotate({ description: "Fragpipe policy instead of an explicit deviceId." }),
-  ),
+  selection: Schema.optionalKey(DeviceSelection),
   platform: Schema.optional(
     DevicePlatform.annotate({
-      description: "Needed with no `deviceId` when both platforms exist.",
+      description: "Needed with `selection` when both platforms exist.",
     }),
   ),
   hostId: Schema.optional(
@@ -640,12 +640,18 @@ const DeviceToolOpenRequest = Schema.Struct({
   ),
 });
 
+type DeviceToolOpenSelector =
+  | { readonly deviceId: DeviceId; readonly selection?: undefined }
+  | { readonly selection: DeviceSelection; readonly deviceId?: undefined };
+
 export const DeviceToolOpenInput = DeviceToolOpenRequest.pipe(
   Schema.refine(
-    (input): input is typeof DeviceToolOpenRequest.Type &
-      ({ readonly selection?: undefined } | { readonly deviceId?: undefined }) =>
-      input.deviceId === undefined || input.selection === undefined,
-    { message: "Choose either deviceId or selection." },
+    (input): input is typeof DeviceToolOpenRequest.Type & DeviceToolOpenSelector =>
+      (input.deviceId === undefined) !== (input.selection === undefined),
+    {
+      message: "Choose exactly one of deviceId or selection.",
+      toJsonSchema: () => ({ oneOf: [{ required: ["deviceId"] }, { required: ["selection"] }] }),
+    },
   ),
 );
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
