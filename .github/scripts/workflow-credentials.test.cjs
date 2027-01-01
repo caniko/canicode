@@ -19,10 +19,9 @@ assert.ok(workflows.size, "No GitHub workflows found");
 const upstreamReference =
   /pingdotgg\/t3code|secrets\.APPLE_TEAM_ID\b|\b(?:EXPO_TOKEN|MOBILE_SOURCEMAPS_R2|VERCEL_TOKEN|VERCEL_ORG_ID|VERCEL_PROJECT_ID|RELEASE_APP_ID|RELEASE_APP_PRIVATE_KEY|EAS_\w*)\b/i;
 const retiredWorkflow =
-  /(?:^|[^\w-])(?:release(?:-desktop)?|web-preview|ci|mobile-eas-(?:preview|production)(?:-build|-fork)?|mobile-dev-client|mobile-nitro-cd)\.ya?ml\b/m;
+  /(?:^|[^\w-])(?:release(?:-desktop-tauri)?|web-preview|ci|mobile-eas-(?:preview|production)(?:-build|-fork)?|mobile-dev-client|mobile-nitro-cd)\.ya?ml\b/m;
 const isCheckout = (step) => /^actions\/checkout@/i.test(step.uses ?? "");
 const allowedWriteScopes = {
-  "mobile-android-apk.yml:publish": ["contents"],
   "mobile-fingerprint-label.yml:label": ["pull-requests"],
   "release-cli.yml:publish": ["contents"],
 };
@@ -33,25 +32,14 @@ const allowedJobSecrets = {
     "ANDROID_KEY_ALIAS",
     "ANDROID_KEY_PASSWORD",
   ],
-  "release-cli.yml:desktop": [
+  "sign-archives.yml:sign": ["CANICODE_RELEASE_GPG_KEY"],
+  "release-desktop.yml:sign-macos": [
     "APPLE_CERTIFICATE",
     "APPLE_CERTIFICATE_PASSWORD",
     "APPLE_ID",
     "APPLE_PASSWORD",
     "APPLE_SIGNING_IDENTITY",
     "CANICODE_APPLE_TEAM_ID",
-    "WINDOWS_CERTIFICATE",
-    "WINDOWS_CERTIFICATE_PASSWORD",
-  ],
-  "release-desktop-tauri.yml:build": [
-    "APPLE_CERTIFICATE",
-    "APPLE_CERTIFICATE_PASSWORD",
-    "APPLE_ID",
-    "APPLE_PASSWORD",
-    "APPLE_SIGNING_IDENTITY",
-    "CANICODE_APPLE_TEAM_ID",
-    "WINDOWS_CERTIFICATE",
-    "WINDOWS_CERTIFICATE_PASSWORD",
   ],
 };
 const trustedPrRefs = new Set([
@@ -167,8 +155,10 @@ function checksOutUntrustedRef(step) {
 }
 
 const releaseRef =
-  "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || " +
-  "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))";
+  "github.ref_protected && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || " +
+  "(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))";
+const publishRef =
+  "github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')";
 
 function releaseTriggersOnly(events, job) {
   return events.every(([event, filters]) => {
@@ -176,7 +166,7 @@ function releaseTriggersOnly(events, job) {
     return (
       event === "push" &&
       filters?.tags?.length > 0 &&
-      (!Object.hasOwn(filters, "branches") || job.if === releaseRef) &&
+      (!Object.hasOwn(filters, "branches") || job.if === publishRef) &&
       !Object.hasOwn(filters, "branches-ignore")
     );
   });
@@ -294,20 +284,23 @@ test("workflow credential allowlists reference only existing workflow jobs", () 
 test("Android builds and verifies the APK before handing it to the release publisher", () => {
   const {
     permissions,
-    jobs: { build, sign: signing, publish },
+    jobs: { build, sign: signing },
   } = readWorkflow("mobile-android-apk.yml");
+  const { android, publish } = readWorkflow("release-cli.yml").jobs;
+  assert.equal(android.uses, "./.github/workflows/mobile-android-apk.yml");
+  assert.equal(android.if, publishRef);
   assert.deepEqual(build.permissions ?? permissions, { contents: "read" });
   assert.deepEqual(publish.permissions, { contents: "write" });
   assert.equal(signing.needs, "build");
   assert.equal(signing.if, releaseRef);
   assert.equal(signing.environment, "android-release");
   assert.deepEqual(signing.permissions, {});
-  assert.equal(publish.needs, "sign");
-  assert.equal(publish.if, releaseRef);
+  assert.deepEqual(new Set(publish.needs), new Set(["sign", "desktop", "android"]));
+  assert.equal(publish.if, publishRef);
 
-  const [checkout, dropCredentials] = build.steps;
+  const [checkout] = build.steps;
   assert.ok(isCheckout(checkout));
-  assert.equal(dropCredentials.uses, "./.github/actions/drop-checkout-credentials");
+  assert.equal(checkout.with["persist-credentials"], false);
   assert.ok(!hasSecrets(build.steps), "Gradle must not receive signing secrets");
   assert.ok(!signing.steps.some(isCheckout), "Sign on a fresh runner without project code");
   const candidate = build.steps.find((step) => /^actions\/upload-artifact@/.test(step.uses ?? ""));
@@ -329,7 +322,8 @@ test("Android builds and verifies the APK before handing it to the release publi
     "dist/android/canicode-android.apk",
     "dist/android/canicode-android.apk.sha256",
   ]);
-  const [download, attach] = publish.steps;
+  const download = publish.steps.find((step) => step.with?.name === upload.with.name);
+  const attach = publish.steps.find((step) => step.env?.GH_TOKEN);
   assert.match(download.uses, /^actions\/download-artifact@/);
   assert.equal(download.with.name, upload.with.name);
   assert.equal(download.with.path, "dist/android");
@@ -339,7 +333,9 @@ test("Android builds and verifies the APK before handing it to the release publi
   );
   assert.equal(attach.env.GH_TOKEN, "${{ github.token }}");
   assert.ok(!hasSecrets(publish.steps), "APK publisher must not have signing secrets");
-  assert.match(attach.run, /gh release upload .*\.sha256/);
+  assert.match(attach.run, /canicode-android\.apk\{,\.sha256\}/);
+  assert.match(attach.run, /gh release create .*"\$\{assets\[@\]\}"/);
+  assert.doesNotMatch(attach.run, /gh release (?:edit|upload)|--clobber/);
 });
 
 test("a release version bump rewrites only the version of each release manifest", () => {

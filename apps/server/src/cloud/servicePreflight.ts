@@ -1,3 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The launcher checks compatibility synchronously, before constructing the writable SQLite layer.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeURL from "node:url";
+
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -5,9 +11,12 @@ import { resolveChannelIdentity } from "@t3tools/shared/channelIdentity";
 import { NPM_CLI_PACKAGE } from "@t3tools/shared/productIdentity";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { BUILD_MIGRATION_HEAD, recordedMigrations } from "../persistence/databaseMigrationHead.ts";
-import { skippedV2Migrations } from "../persistence/Migrations.ts";
-import { reconciledV2PreviewHistory } from "../persistence/reconcileV2PreviewMigration.ts";
+import {
+  classifyMigrationHistory,
+  migrationSchemaSql,
+  type MigrationSchemaRow,
+} from "../persistence/MigrationHistoryClassifier.ts";
+import { migrationManifest } from "../persistence/Migrations.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
   pinnedRuntimeCommand,
@@ -36,7 +45,60 @@ export type ServicePreflightResult =
       readonly status: "blocked";
       readonly version: string;
       readonly reason: string;
+      readonly exitCode?: 78;
     };
+
+export function checkDatabaseHistory(databasePath: string) {
+  try {
+    // initializeV2Database copies V1 when V2 does not exist. Check the source before that copy.
+    let path = databasePath;
+    if (!NodeFS.statSync(path, { throwIfNoEntry: false })) {
+      if (NodePath.basename(path) === "statev2.sqlite") {
+        path = NodePath.join(NodePath.dirname(path), "state.sqlite");
+      }
+      if (!NodeFS.statSync(path, { throwIfNoEntry: false })) {
+        return classifyMigrationHistory([], [], migrationManifest);
+      }
+    }
+
+    // SQLite can create sidecars even on a read-only open. An immutable connection
+    // avoids that on a checkpointed database, but would hide committed WAL frames.
+    const wal = NodeFS.statSync(`${path}-wal`, { throwIfNoEntry: false });
+    const walIndex = wal && NodeFS.statSync(`${path}-shm`, { throwIfNoEntry: false });
+    if (wal?.size && !walIndex) {
+      return {
+        kind: "rejected_unknown",
+        message: "Cannot verify the database without rebuilding its missing WAL index.",
+        exitCode: 78,
+      } as const;
+    }
+    const url = NodeURL.pathToFileURL(path);
+    if (!walIndex && !NodeFS.statSync(`${path}-journal`, { throwIfNoEntry: false })) {
+      url.searchParams.set("immutable", "1");
+    }
+    const db = new NodeSqlite.DatabaseSync(url.href, { readOnly: true });
+    try {
+      db.exec("BEGIN");
+      const schema = db.prepare(migrationSchemaSql).all() as MigrationSchemaRow[];
+      const recorded = schema.some(({ name }) => name === "effect_sql_migrations")
+        ? (db
+            .prepare(
+              "SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id",
+            )
+            .all() as { id: number; name: string }[])
+        : [];
+      return classifyMigrationHistory(recorded, schema, migrationManifest);
+    } finally {
+      db.close();
+    }
+  } catch {
+    return {
+      kind: "rejected_unknown",
+      message: "Could not read the database to confirm its migration history.",
+      exitCode: 78,
+    } as const;
+  }
+}
 
 export function runServicePreflight(input: {
   readonly databasePath: string;
@@ -58,34 +120,13 @@ export function runServicePreflight(input: {
     };
   }
 
-  const recorded = recordedMigrations(input.databasePath);
-  if (recorded === null) {
+  const history = checkDatabaseHistory(input.databasePath);
+  if (history.kind !== "accepted") {
     return {
       status: "blocked",
       version,
-      reason: `Could not read this database to confirm t3@${version} supports it.`,
-    };
-  }
-  const newer = recorded
-    .filter(({ id }) => id > BUILD_MIGRATION_HEAD)
-    .map(({ id, name }) => `${id}_${name}`);
-  if (newer.length > 0) {
-    return {
-      status: "blocked",
-      version,
-      reason: `This database has migrations that t3@${version} does not know: ${newer.join(", ")}. A newer build wrote them, and running t3@${version} on this database is not safe. Stay on the newer release, or wait for a release that includes these migrations.`,
-    };
-  }
-
-  // Startup reconciles V2 preview ids before it checks the history, so check what it will see.
-  const reconciled = reconciledV2PreviewHistory(recorded);
-  const incompatible =
-    reconciled === null ? ["an unexpected V2 preview history"] : skippedV2Migrations(reconciled);
-  if (incompatible.length > 0) {
-    return {
-      status: "blocked",
-      version,
-      reason: `This database has incompatible migration history: ${incompatible.join(", ")}. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+      exitCode: history.exitCode,
+      reason: `This database has incompatible migration history: ${history.message} Start the build that wrote it, or report this history so an upgrade path can be added.`,
     };
   }
 
@@ -142,7 +183,7 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
         timeout: PREFLIGHT_TIMEOUT,
       })
       .pipe(Effect.mapError((cause) => new PinnedRuntimeInstallError({ step, cause })));
-    if (result.code !== 0) {
+    if (result.code !== 0 && result.code !== 78) {
       return yield* new PinnedRuntimeInstallError({
         step,
         exitCode: Number(result.code),
@@ -157,7 +198,11 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
       ),
     );
     const preflight = decodeServicePreflightResult(parsed, input.launcherProtocol);
-    if (preflight === undefined || preflight.version !== input.targetVersion) {
+    if (
+      preflight === undefined ||
+      preflight.version !== input.targetVersion ||
+      (result.code !== 0 && preflight.status !== "blocked")
+    ) {
       return yield* new PinnedRuntimeInstallError({
         step: "verifying the staged service preflight",
       });

@@ -1,0 +1,923 @@
+{
+  "sourceRevision": "24e77473ecf41bc1f7142529c7911c1c1aae1d76",
+  "source": {
+    "path": "apps/web/src/components/Sidebar.logic.ts",
+    "sha256": "d9c88a16bb7c7b4cd43c5811067a27df3f293d8938a42730f33793167b085493"
+  },
+  "modelsSource": {
+    "path": "packages/client-runtime/src/state/models.ts",
+    "sha256": "d83e6539f7b5f09a34ab2b224d58d6f1d3f92611620f52fe0cfbaca67a061f28"
+  },
+  "statuses": [
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": null,
+        "blockedOnThreadWait": false
+      },
+      "expected": "ready"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "preparing",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "preparing"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "queued",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "queued",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": true
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "starting",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "starting",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": true
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "running",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "running",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": true
+      },
+      "expected": "waiting"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "waiting",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "waiting",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": true
+      },
+      "expected": "working"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "idle",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "waiting"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "failed",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "failed"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "failed",
+          "lastErrorClass": "usage_limit"
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "limited"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": {
+          "status": "stopped",
+          "lastErrorClass": null
+        },
+        "blockedOnThreadWait": false
+      },
+      "expected": "ready"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 1,
+        "runtime": null,
+        "blockedOnThreadWait": false
+      },
+      "expected": "request"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": "approval",
+        "pendingGuestMessageCount": 0,
+        "runtime": null,
+        "blockedOnThreadWait": false
+      },
+      "expected": "approval"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": "user_input",
+        "pendingGuestMessageCount": 0,
+        "runtime": null,
+        "blockedOnThreadWait": false
+      },
+      "expected": "input"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": false,
+        "hasPendingUserInput": true,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": null,
+        "blockedOnThreadWait": false
+      },
+      "expected": "input"
+    },
+    {
+      "input": {
+        "hasPendingApprovals": true,
+        "hasPendingUserInput": false,
+        "pendingSubagentRequest": null,
+        "pendingGuestMessageCount": 0,
+        "runtime": null,
+        "blockedOnThreadWait": false
+      },
+      "expected": "approval"
+    }
+  ],
+  "receding": [
+    {
+      "input": {
+        "status": "approval",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "approval",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": true
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "approval",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": true,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "approval",
+        "isUnread": false,
+        "isWoke": true,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "approval",
+        "isUnread": true,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "input",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "request",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "preparing",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "preparing",
+        "isUnread": false,
+        "isWoke": true,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "working",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "working",
+        "isUnread": false,
+        "isWoke": true,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "waiting",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "waiting",
+        "isUnread": false,
+        "isWoke": true,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "failed",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "limited",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "status": "ready",
+        "isUnread": false,
+        "isWoke": false,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "status": "ready",
+        "isUnread": false,
+        "isWoke": true,
+        "isActive": false,
+        "isSelected": false
+      },
+      "expected": false
+    }
+  ],
+  "unread": [
+    {
+      "input": {
+        "latestRun": null,
+        "lastVisitedAt": null
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": null,
+        "lastVisitedAt": ""
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": null,
+        "lastVisitedAt": "invalid"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": null,
+        "lastVisitedAt": "2026-11-17T09:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": null,
+        "lastVisitedAt": "2026-11-17T10:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": null,
+        "lastVisitedAt": "2026-11-17T11:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": ""
+        },
+        "lastVisitedAt": null
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": ""
+        },
+        "lastVisitedAt": ""
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": ""
+        },
+        "lastVisitedAt": "invalid"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": ""
+        },
+        "lastVisitedAt": "2026-11-17T09:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": ""
+        },
+        "lastVisitedAt": "2026-11-17T10:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": ""
+        },
+        "lastVisitedAt": "2026-11-17T11:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        },
+        "lastVisitedAt": null
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        },
+        "lastVisitedAt": ""
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        },
+        "lastVisitedAt": "invalid"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        },
+        "lastVisitedAt": "2026-11-17T09:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        },
+        "lastVisitedAt": "2026-11-17T10:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        },
+        "lastVisitedAt": "2026-11-17T11:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "lastVisitedAt": null
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "lastVisitedAt": ""
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "lastVisitedAt": "invalid"
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "lastVisitedAt": "2026-11-17T09:00:00.000Z"
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "lastVisitedAt": "2026-11-17T10:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "lastVisitedAt": "2026-11-17T11:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00+01:00"
+        },
+        "lastVisitedAt": null
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00+01:00"
+        },
+        "lastVisitedAt": ""
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00+01:00"
+        },
+        "lastVisitedAt": "invalid"
+      },
+      "expected": true
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00+01:00"
+        },
+        "lastVisitedAt": "2026-11-17T09:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00+01:00"
+        },
+        "lastVisitedAt": "2026-11-17T10:00:00.000Z"
+      },
+      "expected": false
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "2026-11-17T10:00:00+01:00"
+        },
+        "lastVisitedAt": "2026-11-17T11:00:00.000Z"
+      },
+      "expected": false
+    }
+  ],
+  "starts": [
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": null
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": null
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": "2026-11-17T09:00:00.000Z"
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": "invalid",
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": "2026-11-17T09:00:00.000Z"
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": "2026-11-17T10:00:00.000Z",
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": "2026-11-17T10:00:00.000Z"
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": "2026-11-17T11:00:00.000Z"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "another"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": null,
+          "activityStartedAt": null
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run",
+          "activityStartedAt": null
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": null,
+          "activityStartedAt": "invalid"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": "run",
+          "activityStartedAt": "invalid"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z",
+          "completedAt": null
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "runtime": {
+          "activeRunId": null,
+          "activityStartedAt": "2026-11-17T10:00:00.000Z"
+        },
+        "latestRun": {
+          "runId": "run",
+          "startedAt": null,
+          "requestedAt": "2026-11-17T09:00:00.000Z"
+        }
+      },
+      "expected": "2026-11-17T10:00:00.000Z"
+    }
+  ],
+  "durations": [
+    {
+      "input": -1000,
+      "expected": "0s"
+    },
+    {
+      "input": 0,
+      "expected": "0s"
+    },
+    {
+      "input": 999,
+      "expected": "0s"
+    },
+    {
+      "input": 1000,
+      "expected": "1s"
+    },
+    {
+      "input": 59000,
+      "expected": "59s"
+    },
+    {
+      "input": 59999,
+      "expected": "59s"
+    },
+    {
+      "input": 60000,
+      "expected": "1m"
+    },
+    {
+      "input": 3599999,
+      "expected": "59m"
+    },
+    {
+      "input": 3600000,
+      "expected": "1h 0m"
+    },
+    {
+      "input": 3660000,
+      "expected": "1h 1m"
+    },
+    {
+      "input": 86400000,
+      "expected": "24h 0m"
+    }
+  ]
+}

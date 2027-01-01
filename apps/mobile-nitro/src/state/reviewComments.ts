@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type OrchestrationMessageContext,
@@ -31,11 +32,49 @@ const pendingFamily = Atom.family((key: string) =>
   ),
 );
 
+export const pendingReviewCommentsRevisionAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:pending-review-comments-revision"),
+);
+
+const pendingRefsByThreadKey = new Map<string, ScopedThreadRef>();
+
+function setPendingComments(
+  ref: ScopedThreadRef,
+  next: ReadonlyArray<PendingReviewComment>,
+  notifySync: boolean,
+): void {
+  const atom = pendingReviewCommentsAtom(ref);
+  appAtomRegistry.set(atom, next);
+  const key = scopedThreadKey(ref);
+  if (next.length === 0) {
+    pendingRefsByThreadKey.delete(key);
+  } else {
+    pendingRefsByThreadKey.set(key, ref);
+  }
+  if (notifySync) {
+    appAtomRegistry.set(
+      pendingReviewCommentsRevisionAtom,
+      appAtomRegistry.get(pendingReviewCommentsRevisionAtom) + 1,
+    );
+  }
+}
+
+export function readPendingReviewCommentRefs(): ReadonlyArray<readonly [string, ScopedThreadRef]> {
+  return Array.from(pendingRefsByThreadKey.entries());
+}
+
+export function setRemoteReviewComments(
+  ref: ScopedThreadRef,
+  comments: ReadonlyArray<PendingReviewComment>,
+): void {
+  setPendingComments(ref, comments, false);
+}
+
 /** The review comments the thread's next message carries, as apps/mobile adds them to its draft. */
 export function pendingReviewCommentsAtom(ref: ScopedThreadRef) {
   return pendingFamily(JSON.stringify([ref.environmentId, ref.threadId]));
 }
-
 /** Adds a comment on `target`; false when the draft already holds as many records as a message can. */
 export function addReviewComment(
   ref: ScopedThreadRef,
@@ -49,10 +88,11 @@ export function addReviewComment(
   const { text, context } = reidentifyComposerContext(upgraded.text, upgraded.records, randomUUID);
   const record = context.records[0];
   if (record?.kind !== "review-comment") return false;
-  appAtomRegistry.set(atom, [
-    ...current,
-    { reference: text.trim(), record: record as ReviewCommentContextRecord },
-  ]);
+  setPendingComments(
+    ref,
+    [...current, { reference: text.trim(), record: record as ReviewCommentContextRecord }],
+    true,
+  );
   return true;
 }
 
@@ -70,18 +110,20 @@ export function addPullRequestContext(
   );
   if (attached) return true;
   if (current.length >= COMPOSER_CONTEXT_MAX_RECORDS) return false;
-  appAtomRegistry.set(atom, [
-    ...current,
-    { reference: formatComposerContextReference(record), record },
-  ]);
+  setPendingComments(
+    ref,
+    [...current, { reference: formatComposerContextReference(record), record }],
+    true,
+  );
   return true;
 }
 
 export function removeReviewComment(ref: ScopedThreadRef, contextId: string): void {
   const atom = pendingReviewCommentsAtom(ref);
-  appAtomRegistry.set(
-    atom,
+  setPendingComments(
+    ref,
     appAtomRegistry.get(atom).filter((comment) => comment.record.contextId !== contextId),
+    true,
   );
 }
 
@@ -93,7 +135,7 @@ export function takeReviewComments(ref: ScopedThreadRef, text: string) {
   const atom = pendingReviewCommentsAtom(ref);
   const comments = appAtomRegistry.get(atom);
   if (comments.length === 0) return { text, context: undefined, restore: () => {} };
-  appAtomRegistry.set(atom, []);
+  setPendingComments(ref, [], false);
   const context: OrchestrationMessageContext = {
     version: 1,
     records: comments.map((comment) => comment.record),
@@ -103,6 +145,6 @@ export function takeReviewComments(ref: ScopedThreadRef, text: string) {
       .filter((part) => part.length > 0)
       .join("\n\n"),
     context,
-    restore: () => appAtomRegistry.set(atom, [...comments, ...appAtomRegistry.get(atom)]),
+    restore: () => setPendingComments(ref, [...comments, ...appAtomRegistry.get(atom)], true),
   };
 }

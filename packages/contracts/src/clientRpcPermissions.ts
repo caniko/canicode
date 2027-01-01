@@ -22,6 +22,15 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   // Synced client settings are shared by every device on this server, like server settings.
   [WS_METHODS.clientSettingsUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.composerDraftsSync]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionPlansPrepare]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionPlansDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionPlansSetDefaults]: AuthSettingsWriteScope,
+  [WS_METHODS.executionRunsStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionRunsPause]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionRunsResume]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionRunsCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.executionRunsRetryNode]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -127,6 +136,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.groupThreads]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.renameThreadGroup]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.ungroupThreadGroup]: AuthOrchestrationOperateScope,
   // A guest link hands thread access to someone outside, like a pairing link.
   [WS_METHODS.guestShareCreate]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,

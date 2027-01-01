@@ -33,6 +33,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import {
@@ -1383,6 +1384,7 @@ describe("AcpRegistryAdapterV2", () => {
       );
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const endpoint = "http://127.0.0.1:43123/mcp";
+      const canicodeHome = (yield* ProviderHost.ProviderHost).paths.baseDir;
       const sessionMcpServers = Effect.fn("sessionMcpServers")(function* (
         config: Record<string, unknown>,
         agentEnvironment: Record<string, string> = {},
@@ -1489,6 +1491,7 @@ describe("AcpRegistryAdapterV2", () => {
             { name: "ELECTRON_RUN_AS_NODE", value: "1" },
             { name: "T3_ACP_MCP_ENDPOINT", value: endpoint },
             { name: "T3_ACP_MCP_AUTHORIZATION", value: authorization },
+            { name: "CANICODE_HOME", value: canicodeHome },
           ],
         },
       ];

@@ -41,7 +41,7 @@ const provider = {
 } satisfies ServerProvider;
 
 describe("getProviderSkillsForSlashMenu", () => {
-  it("keeps an enabled skill when a disabled duplicate appears first", () => {
+  it("keeps the first eligible skill per trimmed, case-insensitive name", () => {
     const enabledSkill = {
       name: "babysit-pr",
       path: "/Users/matt/.agents/skills/babysit-pr/SKILL.md",
@@ -54,9 +54,27 @@ describe("getProviderSkillsForSlashMenu", () => {
         enabled: false,
       },
       enabledSkill,
+      { ...enabledSkill, name: " Babysit-PR ", path: "/project/babysit-pr/SKILL.md" },
     ];
 
-    expect(getProviderSkillsForSlashMenu(skills, true)).toEqual([enabledSkill]);
+    expect(getProviderSkillsForSlashMenu(skills)).toEqual([enabledSkill]);
+  });
+
+  it("excludes agent-only skills but keeps explicitly user-invocable skills", () => {
+    const visible = {
+      name: "visible",
+      path: "/visible/SKILL.md",
+      enabled: true,
+      userInvocable: true,
+    };
+    const agentOnly = {
+      name: "internal",
+      path: "/internal/SKILL.md",
+      enabled: true,
+      userInvocable: false,
+    };
+
+    expect(getProviderSkillsForSlashMenu([agentOnly, visible])).toEqual([visible]);
   });
 });
 
@@ -65,13 +83,16 @@ describe("getProviderSlashCommandsForSlashMenu", () => {
   const skills = [
     { name: "pstack:bro", path: "/plugins/pstack/skills/bro/SKILL.md", enabled: true },
   ];
-  const slashCommands = [{ name: "pstack:bro", description: "(pstack) bro" }, { name: "compact" }];
+  const slashCommands = [
+    { name: "pstack:bro", description: "(pstack) bro" },
+    { name: "compact" },
+    { name: " PSTACK:BRO " },
+  ];
 
-  it("hides a skill's same-named command when skills are hidden from the slash menu", () => {
-    expect(getProviderSkillsForSlashMenu(skills, false)).toEqual([]);
-    expect(
-      getProviderSlashCommandsForSlashMenu(slashCommands, skills).map((command) => command.name),
-    ).toEqual(["compact"]);
+  it("removes all commands that collide with a skill's normalized name", () => {
+    expect(getProviderSlashCommandsForSlashMenu(slashCommands, skills)).toEqual([
+      { name: "compact" },
+    ]);
   });
 });
 

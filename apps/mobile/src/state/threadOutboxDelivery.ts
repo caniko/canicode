@@ -92,6 +92,7 @@ import {
   type ComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
+  notifyMobileNewDraftExecuted,
   replaceComposerDraftAttachments,
   removeDeliveredCloudQueuedMessage,
   undoComposerDraftMerge,
@@ -1058,6 +1059,9 @@ export function createThreadOutboxDelivery(): {
         createdAt: queuedMessage.createdAt,
         dispatchMode: queuedMessage.dispatchMode ?? "start",
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...(queuedMessage.consumedDraft !== undefined
+          ? { consumedDraft: queuedMessage.consumedDraft }
+          : {}),
         resendAfterSocketLoss: false,
       },
     });
@@ -1241,6 +1245,9 @@ export function createThreadOutboxDelivery(): {
           ? {}
           : { worktreeRepositories: workspace.repositories }),
         worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
+        ...(queuedMessage.consumedDraft !== undefined
+          ? { consumedDraft: queuedMessage.consumedDraft }
+          : {}),
       }),
     });
     if (AsyncResult.isFailure(deliveryResult) && !hasAccess()) return;
@@ -1252,6 +1259,14 @@ export function createThreadOutboxDelivery(): {
       return yield* restoreQueuedMessage(persistedMessage, failure.message);
     }
     recordPendingThreadCreationOutcome({ kind: "delivered", message: persistedMessage });
+    if (persistedMessage.consumedDraft !== undefined) {
+      notifyMobileNewDraftExecuted({
+        draftKey: persistedMessage.consumedDraft.draftKey,
+        environmentId: persistedMessage.environmentId,
+        threadId: persistedMessage.threadId,
+        expectedMaxUpdatedAtMs: persistedMessage.consumedDraft.maxUpdatedAtMs,
+      });
+    }
     const outcome = yield* completeQueuedMessageDelivery(
       persistedMessage,
       deliveryRevision,

@@ -1,4 +1,5 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
+import { ConsumedComposerDraft } from "./composerDraft.ts";
 import { OperatorRequestKind, OperatorRequestRecord } from "./operatorRequest.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
@@ -47,11 +48,13 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
+  ThreadGroupId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
+import { OrchestrationV2ThreadGroup, StoredThreadGroup, ThreadGroupTitle } from "./threadGroups.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import { CanixSecretRegistrationReceipt, CanixSecretTarget } from "./secretRequest.ts";
@@ -644,6 +647,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  /** Absent on threads written before groups existed; read as null. */
+  group: Schema.optional(StoredThreadGroup),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
@@ -2439,6 +2444,7 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.pin-reordered",
       "thread.active-reordered",
       "thread.tags-updated",
+      "thread.group-updated",
       "thread.tool-overrides-updated",
       "thread.visited",
       "thread.marked-unread",
@@ -2716,6 +2722,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   /** Absent on threads written before tags existed; read as empty. */
   tags: Schema.optional(StoredThreadTags),
+  /** Absent on threads written before groups existed; read as null. */
+  group: Schema.optional(StoredThreadGroup),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3425,6 +3433,7 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.pin-reordered",
       "thread.active-reordered",
       "thread.tags-updated",
+      "thread.group-updated",
       "thread.tool-overrides-updated",
       "thread.visited",
       "thread.marked-unread",
@@ -3584,6 +3593,7 @@ export const OrchestrationV2Command = Schema.Union([
     title: TrimmedNonEmptyString,
     threadKind: OrchestrationV2AppThread.fields.threadKind,
     tags: Schema.optional(Schema.Array(ThreadTag)),
+    group: Schema.optional(Schema.NullOr(OrchestrationV2ThreadGroup)),
     titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
@@ -3713,6 +3723,12 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     tag: ThreadTag,
     tagged: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.group.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    group: Schema.NullOr(OrchestrationV2ThreadGroup),
   }),
   Schema.Struct({
     /** Replaces the thread's tool switches; the next turn starts a session with them. */
@@ -3903,6 +3919,7 @@ export const OrchestrationV2Command = Schema.Union([
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
+    consumedDraft: Schema.optional(ConsumedComposerDraft),
     modelSelection: Schema.optional(ModelSelection),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
@@ -4497,6 +4514,9 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
+  groupThreads: "orchestration.groupThreads",
+  renameThreadGroup: "orchestration.renameThreadGroup",
+  ungroupThreadGroup: "orchestration.ungroupThreadGroup",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
@@ -4570,6 +4590,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       attachments: Schema.Array(ChatAttachment),
     }),
   ),
+  consumedDraft: Schema.optional(ConsumedComposerDraft),
 });
 export type OrchestrationV2ThreadLaunchInput = typeof OrchestrationV2ThreadLaunchInput.Type;
 
@@ -5029,6 +5050,53 @@ export class OrchestrationV2ForceStopThreadError extends Schema.TaggedError<Orch
   }
 }
 
+export const OrchestrationV2GroupThreadsInput = Schema.Struct({
+  threadIds: Schema.NonEmptyArray(ThreadId),
+  groupId: Schema.optional(ThreadGroupId),
+  title: Schema.optional(Schema.NullOr(ThreadGroupTitle)),
+});
+export type OrchestrationV2GroupThreadsInput = typeof OrchestrationV2GroupThreadsInput.Type;
+
+export const OrchestrationV2GroupThreadsResult = Schema.Struct({
+  group: OrchestrationV2ThreadGroup,
+  threadIds: Schema.Array(ThreadId),
+});
+export type OrchestrationV2GroupThreadsResult = typeof OrchestrationV2GroupThreadsResult.Type;
+
+export const OrchestrationV2RenameThreadGroupInput = Schema.Struct({
+  groupId: ThreadGroupId,
+  title: Schema.NullOr(ThreadGroupTitle),
+});
+export type OrchestrationV2RenameThreadGroupInput =
+  typeof OrchestrationV2RenameThreadGroupInput.Type;
+
+export const OrchestrationV2RenameThreadGroupResult = Schema.Struct({
+  group: OrchestrationV2ThreadGroup,
+  threadIds: Schema.Array(ThreadId),
+});
+export type OrchestrationV2RenameThreadGroupResult =
+  typeof OrchestrationV2RenameThreadGroupResult.Type;
+
+export const OrchestrationV2UngroupThreadGroupInput = Schema.Struct({
+  groupId: ThreadGroupId,
+});
+export type OrchestrationV2UngroupThreadGroupInput =
+  typeof OrchestrationV2UngroupThreadGroupInput.Type;
+
+export const OrchestrationV2UngroupThreadGroupResult = Schema.Struct({
+  threadIds: Schema.Array(ThreadId),
+});
+export type OrchestrationV2UngroupThreadGroupResult =
+  typeof OrchestrationV2UngroupThreadGroupResult.Type;
+
+export class OrchestrationV2ThreadGroupError extends Schema.TaggedError<OrchestrationV2ThreadGroupError>()(
+  "OrchestrationV2ThreadGroupError",
+  {
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
   threadId: ThreadId,
   scriptPath: TrimmedNonEmptyString,
@@ -5286,6 +5354,18 @@ export const OrchestrationV2RpcSchemas = {
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,
     output: OrchestrationV2ForceStopThreadResult,
+  },
+  groupThreads: {
+    input: OrchestrationV2GroupThreadsInput,
+    output: OrchestrationV2GroupThreadsResult,
+  },
+  renameThreadGroup: {
+    input: OrchestrationV2RenameThreadGroupInput,
+    output: OrchestrationV2RenameThreadGroupResult,
+  },
+  ungroupThreadGroup: {
+    input: OrchestrationV2UngroupThreadGroupInput,
+    output: OrchestrationV2UngroupThreadGroupResult,
   },
   getWorkflowScript: {
     input: OrchestrationV2GetWorkflowScriptInput,

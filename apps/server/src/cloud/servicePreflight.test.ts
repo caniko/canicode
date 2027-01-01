@@ -2,15 +2,19 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Migrator from "effect/sql/Migrator";
 
 import {
   BUILD_MIGRATION_HEAD,
   databaseMigrationHead,
 } from "../persistence/databaseMigrationHead.ts";
-import { migrationManifest } from "../persistence/Migrations.ts";
+import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
+import OrchestrationV2 from "../persistence/Migrations/055_OrchestrationV2.ts";
+import RemoveRedundantProjectionIndexes from "../persistence/Migrations/056_RemoveRedundantProjectionIndexes.ts";
 
 import { runServicePreflight } from "./servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
@@ -58,10 +62,11 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
         "state.sqlite",
       );
-      const db = new NodeSqlite.DatabaseSync(databasePath);
-      db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
-      const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
-      for (const [id, name] of migrationManifest) insert.run(id, name);
+      yield* runMigrations().pipe(
+        Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
+      );
+      using db = new NodeSqlite.DatabaseSync(databasePath);
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE)");
       const preflight = () =>
         runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
@@ -75,6 +80,14 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       const conflict = preflight();
       expect(conflict.status).toBe("blocked");
       expect(conflict.status === "blocked" ? conflict.reason : "").toContain("ForkMigration");
+      // The conflict is only in the WAL. Neither ignoring it nor creating a new index is safe.
+      const orphan = path.join(path.dirname(databasePath), "orphan.sqlite");
+      yield* fs.copyFile(databasePath, orphan);
+      yield* fs.copyFile(`${databasePath}-wal`, `${orphan}-wal`);
+      expect(
+        runServicePreflight({ databasePath: orphan, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+      ).toMatchObject({ status: "blocked", exitCode: 78 });
+      expect(yield* fs.exists(`${orphan}-shm`)).toBe(false);
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(
         migrationManifest.at(-1)![1],
         BUILD_MIGRATION_HEAD,
@@ -82,28 +95,27 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
 
       // Startup reconciles this V2 preview history, so it must not block an update.
       const preview = path.join(path.dirname(databasePath), "preview.sqlite");
-      const previewDb = new NodeSqlite.DatabaseSync(preview);
-      previewDb.exec(
-        "CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)",
-      );
-      const insertPreview = previewDb.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
-      for (const [id, name] of migrationManifest.filter(([id]) => id < 53)) {
-        insertPreview.run(id, name);
-      }
-      insertPreview.run(53, "PullRequestFilesViewed");
-      insertPreview.run(54, "OrchestrationV2");
-      insertPreview.run(55, "RemoveRedundantProjectionIndexes");
-      previewDb.close();
+      yield* Effect.gen(function* () {
+        yield* runMigrations({ toMigrationInclusive: 53 });
+        yield* Migrator.make({})({
+          loader: Migrator.fromRecord({
+            "54_OrchestrationV2": OrchestrationV2,
+            "55_RemoveRedundantProjectionIndexes": RemoveRedundantProjectionIndexes,
+          }),
+        });
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: preview })));
       expect(
         runServicePreflight({ databasePath: preview, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL })
           .status,
       ).toBe("ready");
 
       const newerId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
-      insert.run(newerId, "FromNightly");
-      db.close();
+      db.prepare("INSERT INTO effect_sql_migrations (migration_id, name) VALUES (?, ?)").run(
+        newerId,
+        "FromNightly",
+      );
       const result = preflight();
-      expect(result.status).toBe("blocked");
+      expect(result).toMatchObject({ status: "blocked", exitCode: 78 });
       expect(result.status === "blocked" ? result.reason : "").toContain(`${newerId}_FromNightly`);
       // Servers report this head, so clients see a database a newer build migrated.
       expect(databaseMigrationHead(databasePath)).toBe(newerId);
@@ -123,5 +135,46 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         BUILD_MIGRATION_HEAD,
       );
     }),
+  );
+
+  it.effect(
+    "rejects damaged bridge histories without changing the database or creating WAL files",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "bridge-preflight-" });
+        const source = path.join(dir, "current.sqlite");
+        yield* runMigrations().pipe(Effect.provide(NodeSqliteClient.layer({ filename: source })));
+        const databasePath = path.join(dir, "statev2.sqlite");
+        for (const damage of [
+          "UPDATE effect_sql_migrations SET name = 'Unknown' WHERE migration_id = 140",
+          "DROP TABLE execution_run_revisions",
+          "DROP INDEX idx_execution_runs_prepared_plan; CREATE INDEX idx_execution_runs_prepared_plan ON execution_runs(run_id)",
+          "INSERT INTO effect_sql_migrations (migration_id, name) VALUES (9999, 'Newer')",
+        ]) {
+          yield* fs.copyFile(source, databasePath);
+          const db = new NodeSqlite.DatabaseSync(databasePath);
+          db.exec("PRAGMA journal_mode = WAL");
+          db.exec(damage);
+          db.close();
+          const before = yield* fs.readFile(databasePath);
+          const result = runServicePreflight({
+            databasePath,
+            launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          });
+          expect(result).toMatchObject({ status: "blocked", exitCode: 78 });
+          expect(Buffer.compare(yield* fs.readFile(databasePath), before)).toBe(0);
+          expect((yield* fs.readDirectory(dir)).sort()).toEqual([
+            "current.sqlite",
+            "statev2.sqlite",
+          ]);
+        }
+        yield* fs.rename(databasePath, path.join(dir, "state.sqlite"));
+        expect(
+          runServicePreflight({ databasePath, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL }),
+        ).toMatchObject({ status: "blocked", exitCode: 78 });
+        expect(yield* fs.exists(databasePath)).toBe(false);
+      }),
   );
 });

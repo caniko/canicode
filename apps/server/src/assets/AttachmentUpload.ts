@@ -36,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import { inferImageExtension } from "../imageMime.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { normalizeJxl } from "./jxlNormalize.ts";
+import * as ComposerDrafts from "../composerDrafts.ts";
 
 export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
 
@@ -78,25 +79,44 @@ function normalizedPngName(name: string): string {
   return `${stem}.png`;
 }
 
-export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
-  input: AttachmentCreateUploadUrlInput,
-) {
+export const sweepExpiredPendingAttachments = Effect.fn(
+  "AttachmentUpload.sweepExpiredPendingAttachments",
+)(function* (options?: { readonly force?: boolean }) {
   const config = yield* ServerConfig.ServerConfig;
   const nowMs = yield* Clock.currentTimeMillis;
   const previousSweep = lastPendingSweepByDirectory.get(config.attachmentsDir);
   if (
-    previousSweep === undefined ||
-    nowMs - previousSweep >= PENDING_ATTACHMENT_SWEEP_INTERVAL_MS
+    !options?.force &&
+    previousSweep !== undefined &&
+    nowMs - previousSweep < PENDING_ATTACHMENT_SWEEP_INTERVAL_MS
   ) {
-    lastPendingSweepByDirectory.set(config.attachmentsDir, nowMs);
-    const swept = sweepStalePendingAttachments({
-      attachmentsDir: config.attachmentsDir,
-      nowMs,
-    });
-    if (swept.deleted > 0) {
-      yield* Effect.logInfo("Removed expired attachment uploads.", { deleted: swept.deleted });
-    }
+    return { deleted: 0 };
   }
+  const drafts = yield* Effect.serviceOption(ComposerDrafts.ComposerDraftsService);
+  const protectedAttachmentIds = Option.isSome(drafts)
+    ? yield* Effect.option(drafts.value.referencedAttachmentIds)
+    : Option.some<ReadonlySet<string>>(new Set());
+  // Skip sweeping if draft attachment references could not be read so active drafts stay intact.
+  if (Option.isNone(protectedAttachmentIds)) {
+    return { deleted: 0 };
+  }
+  lastPendingSweepByDirectory.set(config.attachmentsDir, nowMs);
+  const swept = sweepStalePendingAttachments({
+    attachmentsDir: config.attachmentsDir,
+    nowMs,
+    protectedAttachmentIds: protectedAttachmentIds.value,
+  });
+  if (swept.deleted > 0) {
+    yield* Effect.logInfo("Removed expired attachment uploads.", { deleted: swept.deleted });
+  }
+  return swept;
+});
+
+export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
+  input: AttachmentCreateUploadUrlInput,
+) {
+  const nowMs = yield* Clock.currentTimeMillis;
+  yield* sweepExpiredPendingAttachments();
 
   const attachmentType = input.type ?? "image";
   const name =

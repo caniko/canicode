@@ -9,7 +9,7 @@ export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
 
 /** Harbor release archive suffixes, keyed by Node platform and architecture. */
-export const CLI_RELEASE_ARCHIVES = {
+const CLI_RELEASE_ARCHIVES = {
   "darwin-arm64": "darwin-arm64.tar.gz",
   "darwin-x64": "darwin-x64.tar.gz",
   "linux-arm64": "linux-arm64.tar.gz",

@@ -31,6 +31,7 @@ vi.mock("../platform/native.ts", () => ({
   t3Platform: () => ({
     uploadCacheFile: native.upload,
     uploadCacheFileWithResponse: native.uploadWithResponse,
+    cancelUpload: vi.fn(),
     removeCacheFiles: async () => {},
   }),
 }));
@@ -252,6 +253,68 @@ describe("Android composer JPEG XL uploads", () => {
     previewDraftAttachments(draft, jxl.id, second, openUploaded);
     expect(native.openCacheFile).toHaveBeenCalledExactlyOnceWith(jxl.path, jxl.name);
     expect(native.previewCacheFiles).toHaveBeenCalledTimes(1);
+
+    const syncedPng = {
+      ...localPng,
+      id: "synced-png",
+      path: "",
+      thumbnailPath: "",
+      uploadedAttachmentId: "pending-synced-png",
+      uploadEnvironmentId: first,
+    };
+    const openSynced = vi.fn();
+    previewDraftAttachments([syncedPng], syncedPng.id, first, openSynced);
+    expect(openSynced).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: "image",
+        id: "pending-synced-png",
+        name: syncedPng.name,
+        mimeType: syncedPng.mimeType,
+        sizeBytes: syncedPng.sizeBytes,
+      },
+      [
+        {
+          type: "image",
+          id: "pending-synced-png",
+          name: syncedPng.name,
+          mimeType: syncedPng.mimeType,
+          sizeBytes: syncedPng.sizeBytes,
+        },
+      ],
+    );
+
+    const syncedPdf = {
+      ...localPng,
+      id: "synced-pdf",
+      kind: "file" as const,
+      name: "spec.pdf",
+      mimeType: "application/pdf",
+      path: "",
+      thumbnailPath: "",
+      uploadedAttachmentId: "pending-synced-pdf",
+      uploadEnvironmentId: first,
+    };
+    const openSyncedPdf = vi.fn();
+    previewDraftAttachments([syncedPdf], syncedPdf.id, first, openSyncedPdf);
+    expect(openSyncedPdf).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: "file",
+        id: "pending-synced-pdf",
+        name: "spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: syncedPdf.sizeBytes,
+      },
+      [
+        {
+          type: "file",
+          id: "pending-synced-pdf",
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: syncedPdf.sizeBytes,
+        },
+      ],
+    );
+    expect(native.previewCacheFiles).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -311,6 +374,49 @@ describe("Android composer JPEG XL uploads", () => {
       finish.resolve();
       await send;
       clearDraftAttachments(key, environmentId);
+    }
+  });
+
+  it("preserves a newer remote replacement attachment sharing the same id when taking send ownership", () => {
+    const key = "thread:first:replace-race";
+    const submitted: DraftAttachment = {
+      ...source,
+      id: "shared-img-1",
+      kind: "image",
+      path: "",
+      name: "v1.png",
+      mimeType: "image/png",
+      sizeBytes: 100,
+      uploadedAttachmentId: "att-v1",
+      uploadEnvironmentId: first,
+    };
+    const replacement: DraftAttachment = {
+      ...submitted,
+      name: "v2.png",
+      sizeBytes: 200,
+      uploadedAttachmentId: "att-v2",
+    };
+    const unchanged: DraftAttachment = {
+      ...submitted,
+      id: "unchanged-img-2",
+      uploadedAttachmentId: "att-unchanged",
+    };
+
+    restoreDraftAttachments(key, first, [replacement, unchanged]);
+    const release = takeDraftAttachments(
+      key,
+      first,
+      [submitted, unchanged],
+      new Map([
+        [submitted.id, "att-v1"],
+        [unchanged.id, "att-unchanged"],
+      ]),
+    );
+    try {
+      expect(readDraftAttachments(key)).toEqual([replacement]);
+    } finally {
+      release();
+      clearDraftAttachments(key, first);
     }
   });
 });

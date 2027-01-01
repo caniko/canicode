@@ -56,6 +56,8 @@ import type {
   ProviderTurnId,
   RunAttemptId,
   ThreadTagFilter,
+  OrchestrationV2ThreadGroup,
+  ThreadGroupId,
 } from "@t3tools/contracts";
 import {
   IDLE_COMPACTION_TEXT,
@@ -577,6 +579,12 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 >;
 
+export interface ThreadGroupMemberEntry {
+  readonly id: ThreadId;
+  readonly projectId: ProjectId;
+  readonly group: OrchestrationV2ThreadGroup;
+}
+
 export interface OlderSettledThreadsQuery extends ThreadTagFilter {
   readonly before: OrchestrationV2OlderSettledCursor;
   readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
@@ -731,6 +739,10 @@ export interface ProjectionStoreV2Shape {
   readonly listActiveThreads: (
     projectId?: ProjectId,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
+  /** Every non-deleted thread (active or archived) currently assigned to a thread group. */
+  readonly listThreadsByGroupId: (
+    groupId: ThreadGroupId,
+  ) => Effect.Effect<ReadonlyArray<ThreadGroupMemberEntry>, ProjectionStoreV2Error>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
@@ -1185,6 +1197,7 @@ export function applyToProjection(
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
     case "thread.tags-updated":
+    case "thread.group-updated":
     case "thread.tool-overrides-updated":
     case "thread.pull-request-synced":
     case "thread.issue-synced":
@@ -2180,6 +2193,7 @@ export function threadShellFromProjection(
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
+    group: projection.thread.group ?? null,
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
@@ -2493,6 +2507,7 @@ function shellFromState(input: {
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
+    group: input.state.thread.group ?? null,
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
@@ -2758,6 +2773,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.pin-reordered":
             case "thread.active-reordered":
             case "thread.tags-updated":
+            case "thread.group-updated":
             case "thread.tool-overrides-updated":
             case "thread.visited":
             case "thread.marked-unread":
@@ -3653,6 +3669,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.pin-reordered" &&
             event.type !== "thread.active-reordered" &&
             event.type !== "thread.tags-updated" &&
+            event.type !== "thread.group-updated" &&
             event.type !== "thread.tool-overrides-updated" &&
             event.type !== "thread.visited" &&
             event.type !== "thread.visit-recorded" &&
@@ -10722,6 +10739,36 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }));
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listThreadsByGroupId = Effect.fn("ProjectionStore.listThreadsByGroupId")(function* (
+      groupId: ThreadGroupId,
+    ) {
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly project_id: string;
+        readonly group_title: string | null;
+      }>`
+        SELECT
+          t.thread_id,
+          t.project_id,
+          json_extract(t.payload_json, '$.group.title') AS group_title
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL
+          AND json_extract(t.payload_json, '$.group.id') = ${groupId}
+        ORDER BY t.updated_at DESC, t.thread_id ASC
+      `;
+      return rows.map((row): ThreadGroupMemberEntry => ({
+        id: ThreadId.make(row.thread_id),
+        projectId: ProjectId.make(row.project_id),
+        group: {
+          id: groupId,
+          title:
+            typeof row.group_title === "string" && row.group_title.trim().length > 0
+              ? row.group_title.trim()
+              : null,
+        },
+      }));
+    }, Effect.mapError(shellSnapshotReadError));
+
     const getThreadLinkMetadata = Effect.fn("ProjectionStore.getThreadLinkMetadata")(function* (
       threadIds: ReadonlyArray<ThreadId>,
     ) {
@@ -10936,6 +10983,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),
+      listThreadsByGroupId: readOnReader(listThreadsByGroupId),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),

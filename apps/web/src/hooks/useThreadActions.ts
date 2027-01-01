@@ -15,6 +15,8 @@ import {
   EnvironmentId,
   type ScopedThreadRef,
   ThreadId,
+  type OrchestrationV2ThreadGroup,
+  type ThreadGroupId,
   sessionGrantsScope,
 } from "@t3tools/contracts";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -192,28 +194,6 @@ export class ThreadActiveReorderUnsupportedError extends Schema.TaggedError<Thre
   }
 }
 
-async function requestThreadUnpinConfirmation(input: {
-  enabled: boolean;
-  title: string | null;
-  confirm: ((message: string) => Promise<boolean>) | null;
-}) {
-  const { confirm } = input;
-  if (!input.enabled || confirm === null) {
-    return AsyncResult.success(true);
-  }
-
-  return settlePromise(() =>
-    confirm(
-      [
-        input.title === null
-          ? m(msg('Unpin thread "this thread"?'))
-          : m(msg`Unpin thread "${{ title: input.title }}"?`),
-        m(msg("This will move the thread out of your pinned section.")),
-      ].join("\n"),
-    ),
-  );
-}
-
 export async function navigateAfterThreadDeletion(navigate: () => Promise<void>) {
   const result = await settlePromise(navigate);
   if (result._tag === "Failure") {
@@ -337,6 +317,20 @@ export function useThreadActions() {
   const reorderActiveThreadMutation = useOrchestrationCommand(threadEnvironment.reorderActive, {
     reportFailure: false,
   });
+  const setThreadGroupMutation = useOrchestrationCommand(threadEnvironment.setGroup, {
+    reportFailure: false,
+  });
+  const groupThreadsMutation = useOrchestrationCommand(orchestrationEnvironment.groupThreads, {
+    reportFailure: false,
+  });
+  const renameThreadGroupMutation = useOrchestrationCommand(
+    orchestrationEnvironment.renameThreadGroup,
+    { reportFailure: false },
+  );
+  const ungroupThreadGroupMutation = useOrchestrationCommand(
+    orchestrationEnvironment.ungroupThreadGroup,
+    { reportFailure: false },
+  );
   const snoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.snooze,
     { reportFailure: false },
@@ -371,7 +365,6 @@ export function useThreadActions() {
   });
   const sidebarThreadSortOrder = useClientSettings((settings) => settings.sidebarThreadSortOrder);
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
-  const confirmThreadUnpin = useClientSettings((settings) => settings.confirmThreadUnpin);
   const clearComposerDraftForThread = useComposerDraftStore((store) => store.clearDraftThread);
   const clearProjectDraftThreadById = useComposerDraftStore(
     (store) => store.clearProjectDraftThreadById,
@@ -828,6 +821,8 @@ export function useThreadActions() {
   };
 
   const unpinThread = async (target: ScopedThreadRef) => {
+    const permissionFailure = threadOperationFailure(target);
+    if (permissionFailure) return permissionFailure;
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
@@ -896,25 +891,6 @@ export function useThreadActions() {
       failureTitle: m(msg("Failed to undo settle")),
     });
     return result;
-  };
-
-  const confirmAndUnpinThread = async (target: ScopedThreadRef) => {
-    const permissionFailure = threadOperationFailure(target);
-    if (permissionFailure) return permissionFailure;
-    const localApi = readLocalApi();
-    const resolved = resolveThreadTarget(target);
-    const confirmationResult = await requestThreadUnpinConfirmation({
-      enabled: confirmThreadUnpin,
-      title: resolved?.thread.title ?? null,
-      confirm: localApi ? (message) => localApi.dialogs.confirm(message) : null,
-    });
-    if (confirmationResult._tag === "Failure") {
-      return confirmationResult;
-    }
-    if (!confirmationResult.value) {
-      return AsyncResult.success(undefined);
-    }
-    return unpinThread(target);
   };
 
   const reorderPinnedThread = async (target: ScopedThreadRef, orderKey: string) => {
@@ -1086,10 +1062,45 @@ export function useThreadActions() {
     unsnoozeThread,
     pinThread,
     unpinThread,
-    confirmAndUnpinThread,
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,
+    setThreadGroup: (target: ScopedThreadRef, group: OrchestrationV2ThreadGroup | null) =>
+      setThreadGroupMutation({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, group },
+      }),
+    groupThreads: (input: {
+      readonly environmentId: EnvironmentId;
+      readonly threadIds: readonly [ThreadId, ...ThreadId[]];
+      readonly groupId?: ThreadGroupId;
+      readonly title?: string | null;
+    }) =>
+      groupThreadsMutation({
+        environmentId: input.environmentId,
+        input: {
+          threadIds: input.threadIds,
+          ...(input.groupId === undefined ? {} : { groupId: input.groupId }),
+          ...(input.title === undefined ? {} : { title: input.title }),
+        },
+      }),
+    renameThreadGroup: (input: {
+      readonly environmentId: EnvironmentId;
+      readonly groupId: ThreadGroupId;
+      readonly title: string | null;
+    }) =>
+      renameThreadGroupMutation({
+        environmentId: input.environmentId,
+        input: { groupId: input.groupId, title: input.title },
+      }),
+    ungroupThreadGroup: (input: {
+      readonly environmentId: EnvironmentId;
+      readonly groupId: ThreadGroupId;
+    }) =>
+      ungroupThreadGroupMutation({
+        environmentId: input.environmentId,
+        input: { groupId: input.groupId },
+      }),
     setThreadAutoSettle,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({

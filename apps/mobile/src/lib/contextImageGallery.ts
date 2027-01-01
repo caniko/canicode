@@ -18,16 +18,18 @@ export function contextFilePreviewSource(
   const previewKind = filePreviewKind(record, { richDocuments: false });
   const kind = record.kind === "image" ? "image" : previewKind;
   if (kind !== "image" && kind !== "pdf") return null;
-  const { name, mimeType, attachmentId } = record;
+  const { name, mimeType } = record;
+  const attachmentId = local?.uploadedAttachmentId ?? record.attachmentId;
+  const remoteEnvironmentId = local?.uploadEnvironmentId ?? environmentId;
   const uri = composerAttachmentInlineUri(local);
   const source =
     local && isFileBackedComposerAttachment(local)
       ? { attachment: local }
       : uri
         ? { uri }
-        : environmentId
+        : remoteEnvironmentId
           ? {
-              environmentId,
+              environmentId: remoteEnvironmentId,
               resource: { _tag: "attachment" as const, attachmentId, fileName: name, mimeType },
             }
           : null;
@@ -43,7 +45,10 @@ export function contextImageGallery(
 ): FilePreviewItem[] {
   return records.flatMap((record): FilePreviewItem[] => {
     if (!("attachmentId" in record)) return [];
-    const local = attachments.find((item) => item.id === record.attachmentId);
+    const local = attachments.find(
+      (item) =>
+        item.id === record.attachmentId || item.uploadedAttachmentId === record.attachmentId,
+    );
     const source = contextFilePreviewSource(record, local, environmentId);
     return source?.kind === "image" ? [source] : [];
   });

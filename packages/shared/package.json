@@ -143,6 +143,18 @@
       "types": "./src/envTrampoline.ts",
       "import": "./src/envTrampoline.ts"
     },
+    "./executionPlan": {
+      "types": "./src/executionPlan/index.ts",
+      "import": "./src/executionPlan/index.ts"
+    },
+    "./executionPlan/grammar": {
+      "types": "./src/executionPlan/grammar.ts",
+      "import": "./src/executionPlan/grammar.ts"
+    },
+    "./executionPlan/prompt": {
+      "types": "./src/executionPlan/prompt.ts",
+      "import": "./src/executionPlan/prompt.ts"
+    },
     "./semver": {
       "types": "./src/semver.ts",
       "import": "./src/semver.ts"
@@ -562,10 +574,6 @@
     "./providerAuthReturnUrl": {
       "types": "./src/providerAuthReturnUrl.ts",
       "import": "./src/providerAuthReturnUrl.ts"
-    },
-    "./codexAuthCallback": {
-      "types": "./src/codexAuthCallback.ts",
-      "import": "./src/codexAuthCallback.ts"
     },
     "./localhostAuthRedirect": {
       "types": "./src/localhostAuthRedirect.ts",

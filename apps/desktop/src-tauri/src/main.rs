@@ -4,6 +4,8 @@ mod activation;
 mod bridge;
 mod cf_access;
 mod connection_import;
+#[cfg(unix)]
+mod draft_export;
 mod oauth;
 mod piying_control;
 mod server_lifecycle;
@@ -140,13 +142,26 @@ fn create_window(app: &AppHandle) -> Result<()> {
         })?
     };
     let state = app.state::<bridge::State>();
-    let bootstrap = state.bootstrap().map_err(anyhow::Error::msg)?;
+    let mut bootstrap = state.bootstrap().map_err(anyhow::Error::msg)?;
+    let channel = random_id()?;
+    let shortcut = format!(
+        "globalThis.__CANICODE_QUIT__ = {{ channel: '{channel}', mac: {} }};\n{}",
+        cfg!(target_os = "macos"),
+        include_str!("../js/quit-shortcut.js")
+    );
+    bootstrap["quitChannel"] = serde_json::Value::String(channel);
     let script = format!(
         "globalThis.__CANICODE_BOOTSTRAP__ = {bootstrap};\n{}",
         include_str!("../js/desktop-bridge.js")
     );
     let opener = app.clone();
     let builder = WebviewWindowBuilder::from_config(app, config)?;
+    #[cfg(unix)]
+    let builder = if use_local {
+        builder
+    } else {
+        builder.initialization_script(draft_export::READER)
+    };
     #[cfg(target_os = "linux")]
     let builder = builder.decorations(false);
     #[cfg(target_os = "linux")]
@@ -155,6 +170,7 @@ fn create_window(app: &AppHandle) -> Result<()> {
     let blank = Url::parse("about:blank")?;
     let window = builder
         .initialization_script(script)
+        .initialization_script_for_all_frames(&shortcut)
         .disable_drag_drop_handler()
         .on_navigation(move |url| allow_navigation(url, &origin))
         .on_new_window(move |url, features| {
@@ -166,6 +182,7 @@ fn create_window(app: &AppHandle) -> Result<()> {
                     tauri::WebviewUrl::External(blank.clone()),
                 )
                 .window_features(features)
+                .initialization_script_for_all_frames(&shortcut)
                 .title("Canicode")
                 .inner_size(480.0, 320.0)
                 .always_on_top(true)
@@ -314,6 +331,16 @@ fn setup(app: &mut tauri::App) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let context = || tauri::generate_context!();
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--export-drafts")
+    {
+        #[cfg(unix)]
+        return draft_export::run(std::env::args_os().skip(2), context());
+        #[cfg(not(unix))]
+        anyhow::bail!("Draft export requires Unix file permissions");
+    }
     match connection_import::run(std::env::args_os().skip(1)) {
         Ok(true) => return Ok(()),
         Ok(false) => {}
@@ -323,7 +350,32 @@ fn main() -> Result<()> {
         }
     }
     tracing_subscriber::fmt::init();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(|app| {
+            use tauri::menu::{Menu, MenuItem};
+
+            // Tauri puts Quit last in the application menu. Its predefined Cmd+Q
+            // accelerator would bypass the renderer's hold/double-press preference.
+            let menu = Menu::default(app)?;
+            let items = menu.items()?;
+            if let Some(submenu) = items.first().and_then(|item| item.as_submenu()) {
+                let entries = submenu.items()?;
+                if let Some(quit) = entries.last().and_then(|item| item.as_predefined_menuitem()) {
+                    let item = MenuItem::with_id(app, "app-quit", quit.text()?, true, None::<&str>)?;
+                    submenu.remove(quit)?;
+                    submenu.append(&item)?;
+                }
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "app-quit" {
+                app.exit(0);
+            }
+        });
+    let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             activation::handle_arguments(app, &args, Path::new(&cwd));
             let _ = reveal(app);
@@ -340,6 +392,8 @@ fn main() -> Result<()> {
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| setup(app).map_err(Into::into))
         .invoke_handler(tauri::generate_handler![
+            #[cfg(unix)]
+            draft_export::export_drafts,
             bridge::open_external,
             bridge::reveal_window,
             bridge::window_action,
@@ -371,7 +425,7 @@ fn main() -> Result<()> {
             bridge::start_oauth,
             bridge::cancel_oauth,
         ])
-        .build(tauri::generate_context!())?;
+        .build(context())?;
     app.run(|_app, event| {
         #[cfg(target_os = "macos")]
         if matches!(event, tauri::RunEvent::Reopen { .. }) {

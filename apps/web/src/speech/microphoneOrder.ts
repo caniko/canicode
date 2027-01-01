@@ -18,15 +18,11 @@ export function microphoneEntryKey(entry: MicrophoneEntry): string {
   return entry.kind === "default" ? "default" : `device:${entry.deviceId}`;
 }
 
-/** The saved order with exactly one System default row; an empty order starts from the legacy choice. */
+/** The saved order with exactly one System default row. */
 export function microphoneOrder(
-  settings: Pick<ClientSettings, "voiceMicrophones" | "voiceMicrophone">,
+  settings: Pick<ClientSettings, "voiceMicrophones">,
 ): ReadonlyArray<MicrophoneEntry> {
-  if (settings.voiceMicrophones.length === 0) {
-    return settings.voiceMicrophone
-      ? [{ kind: "device", deviceId: settings.voiceMicrophone, label: "" }, SYSTEM_DEFAULT]
-      : [SYSTEM_DEFAULT];
-  }
+  if (settings.voiceMicrophones.length === 0) return [SYSTEM_DEFAULT];
   const keys = new Set<string>();
   const order = settings.voiceMicrophones.filter((entry) => {
     const key = microphoneEntryKey(entry);

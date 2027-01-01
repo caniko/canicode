@@ -1,0 +1,558 @@
+{
+  "capabilityDecisionRejections": [
+    {
+      "case": "unsupportedVersion2",
+      "payload": {
+        "version": 2,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "eligible",
+        "readiness": "ready",
+        "freshness": "fresh",
+        "scope": "live"
+      }
+    },
+    {
+      "case": "versionZero",
+      "payload": {
+        "version": 0,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "eligible",
+        "readiness": "unknown",
+        "freshness": "unknown",
+        "scope": "predicted"
+      }
+    },
+    {
+      "case": "versionNull",
+      "payload": {
+        "version": null,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "eligible",
+        "readiness": "unknown",
+        "freshness": "unknown",
+        "scope": "predicted"
+      }
+    },
+    {
+      "case": "unknownFieldInV1",
+      "payload": {
+        "version": 1,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "eligible",
+        "readiness": "ready",
+        "freshness": "fresh",
+        "scope": "live",
+        "extra": true
+      }
+    },
+    {
+      "case": "readyWhenHidden",
+      "payload": {
+        "version": 1,
+        "operation": "delegate_task",
+        "exposure": "hidden",
+        "eligibility": "eligible",
+        "readiness": "ready",
+        "freshness": "fresh",
+        "scope": "live"
+      }
+    },
+    {
+      "case": "readyWhenIneligible",
+      "payload": {
+        "version": 1,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "ineligible",
+        "readiness": "ready",
+        "freshness": "fresh",
+        "scope": "live"
+      }
+    },
+    {
+      "case": "readyWhenStale",
+      "payload": {
+        "version": 1,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "eligible",
+        "readiness": "ready",
+        "freshness": "stale",
+        "scope": "live"
+      }
+    },
+    {
+      "case": "explicitNullReason",
+      "payload": {
+        "version": 1,
+        "operation": "delegate_task",
+        "exposure": "exposed",
+        "eligibility": "eligible",
+        "readiness": "blocked",
+        "reason": null,
+        "freshness": "fresh",
+        "scope": "live"
+      }
+    }
+  ],
+  "bodylessPreflightRejections": [
+    {
+      "case": "rejectsTask",
+      "payload": {
+        "mode": "preflight",
+        "task": "Should not be allowed in preflight",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsChildren",
+      "payload": {
+        "mode": "preflight",
+        "children": [],
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsClientRequestId",
+      "payload": {
+        "mode": "preflight",
+        "clientRequestId": "req-1",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsTimeoutMs",
+      "payload": {
+        "mode": "preflight",
+        "timeoutMs": 5000,
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsWakePolicy",
+      "payload": {
+        "mode": "preflight",
+        "wakePolicy": "group_all",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsMixedModeAsync",
+      "payload": {
+        "mode": "async",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsExistingWorktreeWithoutPath",
+      "payload": {
+        "mode": "preflight",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "existing_worktree",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsSuppliedOnlyWithProjectId",
+      "payload": {
+        "mode": "preflight",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh",
+          "projectId": "proj-1"
+        },
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        }
+      }
+    },
+    {
+      "case": "rejectsSharedWithWorktreePath",
+      "payload": {
+        "mode": "preflight",
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "isolation": "shared",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "worktreePath": "/workspace/state/worktrees/wt-01"
+      }
+    },
+    {
+      "case": "rejectsMixedModeChildPreflight",
+      "payload": {
+        "mode": "async",
+        "task": "Parent batch",
+        "children": [
+          {
+            "mode": "preflight",
+            "task": "Invalid child preflight"
+          }
+        ]
+      }
+    }
+  ],
+  "suppliedOnlyRejections": [
+    {
+      "case": "rejectsWorktreePath",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1",
+        "worktreePath": "/workspace/state/worktrees/wt-01"
+      }
+    },
+    {
+      "case": "rejectsTargetProjectId",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh",
+          "projectId": "proj-1"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsExtraGrantPaths",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": [
+            "crates/canicode-protocol/src/lib.rs"
+          ]
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsNonReadOnlyWriteScope",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "worktree",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsMissingProviderInstanceId",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsMissingModel",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsMissingEffort",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsPersistentNonWireEffort",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "persistent"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsConflictingEffortAndOptions",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "high",
+          "options": {
+            "thinking": "xhigh"
+          }
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsMissingClientRequestId",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff"
+      }
+    },
+    {
+      "case": "rejectsWhitespaceTrimmingOnClientRequestId",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": " req-1 "
+      }
+    },
+    {
+      "case": "rejectsWhitespaceTrimmingOnProviderInstanceId",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": " ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsWhitespaceTrimmingOnModel",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra ",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsWhitespaceTrimmingOnEffortOption",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "options": {
+            "effort": " xhigh "
+          }
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsWhitespaceTrimmingOnTask",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "  Review diff  ",
+        "clientRequestId": "req-1"
+      }
+    },
+    {
+      "case": "rejectsBomWhitespaceOnClientRequestId",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "\ufeffreq-1"
+      }
+    },
+    {
+      "case": "rejectsTimeoutWithoutWaitMode",
+      "payload": {
+        "isolation": "supplied_only",
+        "writeScope": {
+          "isolation": "read_only",
+          "paths": []
+        },
+        "target": {
+          "providerInstanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "effort": "xhigh"
+        },
+        "task": "Review diff",
+        "clientRequestId": "req-1",
+        "mode": "async",
+        "timeoutMs": 5000
+      }
+    }
+  ]
+}

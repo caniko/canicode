@@ -25,6 +25,7 @@ import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-reques
 import { Route as ChatOperatorRequestsRouteImport } from './routes/_chat.operator-requests'
 import { Route as ChatNewRouteImport } from './routes/_chat.new'
 import { Route as ChatIssuesRouteImport } from './routes/_chat.issues'
+import { Route as ChatExecutionPlansRouteImport } from './routes/_chat.execution-plans'
 import { Route as ChatAgentsRouteImport } from './routes/_chat.agents'
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
@@ -136,6 +137,11 @@ const ChatNewRoute = ChatNewRouteImport.update({
 const ChatIssuesRoute = ChatIssuesRouteImport.update({
   id: '/issues',
   path: '/issues',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatExecutionPlansRoute = ChatExecutionPlansRouteImport.update({
+  id: '/execution-plans',
+  path: '/execution-plans',
   getParentRoute: () => ChatRoute,
 } as any)
 const ChatAgentsRoute = ChatAgentsRouteImport.update({
@@ -322,6 +328,7 @@ export interface FileRoutesByFullPath {
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/agents': typeof ChatAgentsRoute
+  '/execution-plans': typeof ChatExecutionPlansRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
   '/operator-requests': typeof ChatOperatorRequestsRoute
@@ -371,6 +378,7 @@ export interface FileRoutesByTo {
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/agents': typeof ChatAgentsRoute
+  '/execution-plans': typeof ChatExecutionPlansRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
   '/operator-requests': typeof ChatOperatorRequestsRoute
@@ -423,6 +431,7 @@ export interface FileRoutesById {
   '/pair': typeof PairRoute
   '/welcome': typeof WelcomeRoute
   '/_chat/agents': typeof ChatAgentsRoute
+  '/_chat/execution-plans': typeof ChatExecutionPlansRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
   '/_chat/operator-requests': typeof ChatOperatorRequestsRoute
@@ -476,6 +485,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/welcome'
     | '/agents'
+    | '/execution-plans'
     | '/issues'
     | '/new'
     | '/operator-requests'
@@ -525,6 +535,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/welcome'
     | '/agents'
+    | '/execution-plans'
     | '/issues'
     | '/new'
     | '/operator-requests'
@@ -576,6 +587,7 @@ export interface FileRouteTypes {
     | '/pair'
     | '/welcome'
     | '/_chat/agents'
+    | '/_chat/execution-plans'
     | '/_chat/issues'
     | '/_chat/new'
     | '/_chat/operator-requests'
@@ -743,6 +755,13 @@ declare module '@tanstack/react-router' {
       path: '/issues'
       fullPath: '/issues'
       preLoaderRoute: typeof ChatIssuesRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/execution-plans': {
+      id: '/_chat/execution-plans'
+      path: '/execution-plans'
+      fullPath: '/execution-plans'
+      preLoaderRoute: typeof ChatExecutionPlansRouteImport
       parentRoute: typeof ChatRoute
     }
     '/_chat/agents': {
@@ -1047,6 +1066,7 @@ const ChatSettingsRouteWithChildren = ChatSettingsRoute._addFileChildren(
 
 interface ChatRouteChildren {
   ChatAgentsRoute: typeof ChatAgentsRoute
+  ChatExecutionPlansRoute: typeof ChatExecutionPlansRoute
   ChatIssuesRoute: typeof ChatIssuesRoute
   ChatNewRoute: typeof ChatNewRoute
   ChatOperatorRequestsRoute: typeof ChatOperatorRequestsRoute
@@ -1062,6 +1082,7 @@ interface ChatRouteChildren {
 
 const ChatRouteChildren: ChatRouteChildren = {
   ChatAgentsRoute: ChatAgentsRoute,
+  ChatExecutionPlansRoute: ChatExecutionPlansRoute,
   ChatIssuesRoute: ChatIssuesRoute,
   ChatNewRoute: ChatNewRoute,
   ChatOperatorRequestsRoute: ChatOperatorRequestsRoute,

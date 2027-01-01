@@ -1,0 +1,44 @@
+{
+  "readyLive": {
+    "version": 1,
+    "operation": "delegate_task",
+    "exposure": "exposed",
+    "eligibility": "eligible",
+    "readiness": "ready",
+    "freshness": "fresh",
+    "scope": "live"
+  },
+  "blockedPredicted": {
+    "version": 1,
+    "operation": "executionRuns.start",
+    "exposure": "exposed",
+    "eligibility": "ineligible",
+    "readiness": "blocked",
+    "reason": "Policy pack is not commissioned for this project.",
+    "nextAction": "Run executionPlans.commissioning and resolve model mismatches.",
+    "freshness": "fresh",
+    "scope": "predicted"
+  },
+  "unknownStale": {
+    "version": 1,
+    "operation": "p5.preflight",
+    "exposure": "exposed",
+    "eligibility": "eligible",
+    "readiness": "unknown",
+    "reason": "Provider capability probe is stale.",
+    "nextAction": "Refresh provider capabilities.",
+    "freshness": "stale",
+    "scope": "live"
+  },
+  "absentVersionDowngradesReadyToUnknown": {
+    "operation": "delegate_task",
+    "exposure": "exposed",
+    "eligibility": "eligible",
+    "readiness": "ready",
+    "freshness": "fresh",
+    "scope": "live"
+  },
+  "absentVersionMinimalDowngradesToUnknown": {
+    "operation": "delegate_task"
+  }
+}

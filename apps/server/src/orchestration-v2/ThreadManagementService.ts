@@ -9,6 +9,7 @@ import type {
   ProjectionRecords,
   ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   type ChatAttachment,
   CommandId,
@@ -22,6 +23,15 @@ import {
   OrchestrationV2ForceStopThreadError,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
+  type OrchestrationV2GroupThreadsInput,
+  type OrchestrationV2GroupThreadsResult,
+  type OrchestrationV2RenameThreadGroupInput,
+  type OrchestrationV2RenameThreadGroupResult,
+  OrchestrationV2ThreadGroupError,
+  type OrchestrationV2ThreadGroup,
+  type OrchestrationV2UngroupThreadGroupInput,
+  type OrchestrationV2UngroupThreadGroupResult,
+  ThreadGroupId,
   type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2Command,
@@ -595,6 +605,15 @@ export interface ThreadManagementServiceShape {
   readonly forceStopThread: (
     input: OrchestrationV2ForceStopThreadInput,
   ) => Effect.Effect<OrchestrationV2ForceStopThreadResult, OrchestrationV2ForceStopThreadError>;
+  readonly groupThreads: (
+    input: OrchestrationV2GroupThreadsInput,
+  ) => Effect.Effect<OrchestrationV2GroupThreadsResult, OrchestrationV2ThreadGroupError>;
+  readonly renameThreadGroup: (
+    input: OrchestrationV2RenameThreadGroupInput,
+  ) => Effect.Effect<OrchestrationV2RenameThreadGroupResult, OrchestrationV2ThreadGroupError>;
+  readonly ungroupThreadGroup: (
+    input: OrchestrationV2UngroupThreadGroupInput,
+  ) => Effect.Effect<OrchestrationV2UngroupThreadGroupResult, OrchestrationV2ThreadGroupError>;
   readonly awaitBackgroundTasks: (input: {
     readonly threadId: ThreadId;
     readonly taskIds: ReadonlyArray<string>;
@@ -709,6 +728,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  const random = yield* SecureRandom.SecureRandom;
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -2483,6 +2503,116 @@ const make = Effect.gen(function* () {
     if (failures[0] !== undefined) return yield* failures[0];
   });
 
+  const threadGroupError = (message: string) => (cause: unknown) =>
+    new OrchestrationV2ThreadGroupError({ message, cause });
+
+  const groupThreads: ThreadManagementServiceShape["groupThreads"] = Effect.fn(
+    "ThreadManagementService.groupThreads",
+  )(function* (input) {
+    const uniqueThreadIds = [...new Set(input.threadIds)];
+    const threads: Array<{ readonly id: ThreadId; readonly projectId: ProjectId }> = [];
+    for (const threadId of uniqueThreadIds) {
+      const thread = yield* orchestrator
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(threadGroupError("Failed to read thread for grouping.")));
+      if (thread === null || thread.deletedAt !== null) {
+        return yield* new OrchestrationV2ThreadGroupError({
+          message: `Thread ${threadId} was not found.`,
+        });
+      }
+      threads.push({ id: thread.id, projectId: thread.projectId });
+    }
+    const projectId = threads[0]!.projectId;
+    if (threads.some((thread) => thread.projectId !== projectId)) {
+      return yield* new OrchestrationV2ThreadGroupError({
+        message: "Threads must belong to the same project to be grouped.",
+      });
+    }
+    const existingMembers =
+      input.groupId === undefined
+        ? []
+        : yield* orchestrator
+            .listThreadsByGroupId(input.groupId)
+            .pipe(Effect.mapError(threadGroupError("Failed to read existing thread group.")));
+    if (existingMembers.some((member) => member.projectId !== projectId)) {
+      return yield* new OrchestrationV2ThreadGroupError({
+        message: "Cannot add threads to a group from another project.",
+      });
+    }
+    const resolvedGroupId = input.groupId ?? ThreadGroupId.make(yield* random.uuidV4());
+    const existingTitle =
+      existingMembers.find((member) => member.group.title !== null)?.group.title ?? null;
+    const resolvedTitle = input.title === undefined ? existingTitle : input.title;
+    const group: OrchestrationV2ThreadGroup = {
+      id: resolvedGroupId,
+      title: resolvedTitle,
+    };
+    const targetThreadIds =
+      input.title !== undefined && existingMembers.length > 0
+        ? [...new Set([...uniqueThreadIds, ...existingMembers.map((member) => member.id)])]
+        : uniqueThreadIds;
+    for (const threadId of targetThreadIds) {
+      yield* dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make(`server:thread-group:${yield* random.uuidV4()}`),
+        threadId,
+        group,
+      }).pipe(Effect.mapError(threadGroupError("Failed to update thread group.")));
+    }
+    return {
+      group,
+      threadIds: uniqueThreadIds,
+    };
+  });
+
+  const renameThreadGroup: ThreadManagementServiceShape["renameThreadGroup"] = Effect.fn(
+    "ThreadManagementService.renameThreadGroup",
+  )(function* (input) {
+    const members = yield* orchestrator
+      .listThreadsByGroupId(input.groupId)
+      .pipe(Effect.mapError(threadGroupError("Failed to read thread group.")));
+    if (members.length === 0) {
+      return yield* new OrchestrationV2ThreadGroupError({
+        message: "Thread group not found.",
+      });
+    }
+    const group: OrchestrationV2ThreadGroup = {
+      id: input.groupId,
+      title: input.title,
+    };
+    for (const member of members) {
+      yield* dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make(`server:thread-group-rename:${yield* random.uuidV4()}`),
+        threadId: member.id,
+        group,
+      }).pipe(Effect.mapError(threadGroupError("Failed to rename thread group.")));
+    }
+    return {
+      group,
+      threadIds: members.map((member) => member.id),
+    };
+  });
+
+  const ungroupThreadGroup: ThreadManagementServiceShape["ungroupThreadGroup"] = Effect.fn(
+    "ThreadManagementService.ungroupThreadGroup",
+  )(function* (input) {
+    const members = yield* orchestrator
+      .listThreadsByGroupId(input.groupId)
+      .pipe(Effect.mapError(threadGroupError("Failed to read thread group.")));
+    for (const member of members) {
+      yield* dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make(`server:thread-group-ungroup:${yield* random.uuidV4()}`),
+        threadId: member.id,
+        group: null,
+      }).pipe(Effect.mapError(threadGroupError("Failed to ungroup threads.")));
+    }
+    return {
+      threadIds: members.map((member) => member.id),
+    };
+  });
+
   return ThreadManagementService.of({
     ensureLegacyTranscript,
     searchThreadStream: (input) =>
@@ -2592,6 +2722,9 @@ const make = Effect.gen(function* () {
     stopDelegatedTasks,
     stopWorkflow,
     forceStopThread,
+    groupThreads,
+    renameThreadGroup,
+    ungroupThreadGroup,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,
@@ -2651,6 +2784,7 @@ export const layer: Layer.Layer<
   Layer.provide(layerLegacyV1ThreadImporterNoop),
   Layer.provide(layerThreadWorktreeRestoreNoop),
   Layer.provide(ThreadCommandExecutor.layer),
+  Layer.provide(SecureRandom.layerWebCrypto),
 );
 
 export const layerWithLegacyImporter: Layer.Layer<
@@ -2662,4 +2796,7 @@ export const layerWithLegacyImporter: Layer.Layer<
   | ProviderSessionManager.ProviderSessionManagerV2
   | ServerSettings.ServerSettingsService
   | CommandReceiptStore.CommandReceiptStoreV2
-> = Layer.effect(ThreadManagementService, make).pipe(Layer.provide(ThreadCommandExecutor.layer));
+> = Layer.effect(ThreadManagementService, make).pipe(
+  Layer.provide(ThreadCommandExecutor.layer),
+  Layer.provide(SecureRandom.layerWebCrypto),
+);

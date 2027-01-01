@@ -77,6 +77,7 @@ import { useThreadRowLayout } from "./thread-row-layout";
 import {
   ThreadListV2PendingRow,
   ThreadListV2Row,
+  ThreadListV2GroupHeader,
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
   ThreadListV2SnoozedShelfHeader,
@@ -326,6 +327,17 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleThreadGroup = (groupKey: string) => {
+    setCollapsedGroupKeys((current) => {
+      const next = new Set(current);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -360,6 +372,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey: reveal?.threadKey ?? selectedThreadKey,
+    collapsedThreadGroupKeys: collapsedGroupKeys,
   });
   const baseListItems: readonly Exclude<SidebarListItem, ThreadListV2ShelfSpacerItem>[] =
     settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
@@ -520,6 +533,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             hasQueuedMessages={item.hasQueuedMessages}
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
+            grouped={item.grouped === true}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}
             resolvedSnoozePresets={
@@ -596,6 +610,18 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           />
         );
       }
+      case "v2-thread-group":
+        return (
+          <ThreadListV2GroupHeader
+            environmentId={item.environmentId}
+            groupId={item.groupId}
+            title={item.title}
+            count={item.count}
+            expanded={item.expanded}
+            pane="sidebar"
+            onToggle={() => toggleThreadGroup(item.groupKey)}
+          />
+        );
       case "v2-working-shelf":
         return (
           <ThreadListV2WorkingShelfHeader

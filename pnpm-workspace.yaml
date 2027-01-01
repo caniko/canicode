@@ -1,6 +1,9 @@
 packages:
-  - apps/*
-  - "!apps/mobile-nitro"
+  # Keep Nitro's native install separate without excluding it from Knip's consumer graph.
+  - apps/desktop
+  - apps/mobile
+  - apps/server
+  - apps/web
   - evals
   - oxlint-plugin-t3code
   - packages/*

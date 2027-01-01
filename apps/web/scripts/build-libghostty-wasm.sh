@@ -115,12 +115,7 @@ log "building ${GHOSTTY_REVISION} for wasm32-freestanding"
 
 mkdir -p "${VENDOR_DIR}"
 cp "${build_root}/bin/ghostty-vt.wasm" "${VENDOR_DIR}/ghostty-vt.wasm"
-"${GHOSTTY_ZIG}" build-exe \
-  "${SCRIPT_DIR}/ghostty-write-pty.zig" \
-  -target wasm32-freestanding \
-  -O ReleaseSmall \
-  -fno-entry \
-  -rdynamic \
-  -femit-bin="${VENDOR_DIR}/ghostty-write-pty.wasm"
-chmod 0644 "${VENDOR_DIR}/ghostty-write-pty.wasm"
+terminal="${REPO_DIR}/crates/t3-terminal"
+GHOSTTY_ZIG="${GHOSTTY_ZIG}" bash "${terminal}/tools/build-ghostty-write-pty.sh" "${build_root}/ghostty-write-pty.wasm"
+cmp "${build_root}/ghostty-write-pty.wasm" "${terminal}/assets/ghostty-write-pty.wasm"
 log "wrote ${VENDOR_DIR}/ghostty-vt.wasm"

@@ -98,7 +98,7 @@ export function resolveCanixSecretStoreConfig(
 }
 
 /** Strict allowlist of `canix secret store` flags; never carries the secret value or `--allow-dirty-source`. */
-export function buildCanixSecretStoreArgs(target: CanixSecretTarget): ReadonlyArray<string> {
+function buildCanixSecretStoreArgs(target: CanixSecretTarget): ReadonlyArray<string> {
   const args: Array<string> = ["secret", "store"];
   if (target.user !== undefined) {
     args.push("--user", target.user);

@@ -59,7 +59,8 @@ const MOBILE_NATIVE =
 const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo"]);
 
 function readWorkspace() {
-  const patterns = [];
+  // Nitro consumes workspace packages but installs its native dependencies separately.
+  const patterns = ["apps/mobile-nitro"];
   let inPackages = false;
   for (const line of fs.readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8").split("\n")) {
     if (/^\S/.test(line)) inPackages = line.startsWith("packages:");

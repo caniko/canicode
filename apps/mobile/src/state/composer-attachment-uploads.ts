@@ -72,6 +72,13 @@ export function retryComposerAttachmentUpload(environmentId: EnvironmentId, atta
   uploadQueue?.retry(composerAttachmentUploadKey(environmentId, attachmentId));
 }
 
+export function invalidateComposerAttachmentUpload(
+  environmentId: EnvironmentId,
+  attachmentId: string,
+): void {
+  uploadQueue?.restart(composerAttachmentUploadKey(environmentId, attachmentId));
+}
+
 type ComposerAttachmentUploadRequest = {
   readonly environmentId: EnvironmentId;
   readonly attachment: DraftComposerAttachment;
@@ -276,7 +283,16 @@ export const uploadComposerAttachmentShared = Effect.fn("ComposerAttachments.upl
     const key = composerAttachmentUploadKey(environmentId, attachment.id);
     // An upload that finished earlier can outlive the server's pending-upload sweep.
     const finishedEarlier = uploads.status(key)?.status === "ready";
-    const result = yield* uploads.upload(request);
+    let result = yield* uploads.upload(request);
+    const expectedId =
+      attachment.uploadEnvironmentId === environmentId
+        ? attachment.uploadedAttachmentId
+        : undefined;
+    const resultId = typeof result === "string" ? result : result.id;
+    if (expectedId !== undefined && resultId !== expectedId) {
+      uploads.restart(key);
+      result = yield* uploads.upload(request);
+    }
     if (!finishedEarlier) return result;
     const verification = yield* verifyPersistedAttachmentUpload({
       registry: appAtomRegistry,

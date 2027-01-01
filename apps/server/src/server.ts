@@ -138,6 +138,11 @@ import * as ProcessRunner from "./processRunner.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as ClientSettings from "./clientSettings.ts";
+import * as ComposerDrafts from "./composerDrafts.ts";
+import * as PolicyCommissioning from "./executionPlans/PolicyCommissioning.ts";
+import * as ExecutionPlanRouting from "./executionPlans/Routing.ts";
+import * as ExecutionPlansService from "./executionPlans/Service.ts";
+import * as ExecutionPlans from "./persistence/ExecutionPlans.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
@@ -148,6 +153,7 @@ import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
+import * as AttachmentUpload from "./assets/AttachmentUpload.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as CodexInstallation from "./provider/CodexInstallation.ts";
@@ -926,7 +932,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview, layerDevice)),
   Layer.provideMerge(layerPersistence),
   Layer.provideMerge(
-    Layer.mergeAll(Keybindings.layer, ClientSettings.layer, UsageLimitSources.layer),
+    Layer.mergeAll(
+      Keybindings.layer,
+      ClientSettings.layer,
+      ComposerDrafts.layer,
+      UsageLimitSources.layer,
+    ),
   ),
   Layer.provideMerge(ProviderRegistry.layer),
   Layer.provideMerge(
@@ -1025,6 +1036,15 @@ const layerCommandReadiness = HttpRouter.middleware(
   { global: true },
 );
 
+const layerExecutionPlans = Layer.merge(
+  ExecutionPlansService.layer,
+  PolicyCommissioning.layer,
+).pipe(
+  Layer.provide(ExecutionPlanRouting.layer),
+  Layer.provide(ExecutionPlans.layer),
+  Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+);
+
 const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
@@ -1079,6 +1099,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
+  // Sweeps expired pending uploads once ComposerDraftsService can protect active draft references.
+  Layer.effectDiscard(AttachmentUpload.sweepExpiredPendingAttachments({ force: true })),
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
@@ -1603,6 +1625,7 @@ const layerMakeServer = (edgeFailed: Deferred.Deferred<never, CanicodeEdgeSuperv
           { concurrency: "unbounded" },
         ).pipe(Effect.asVoid),
       }).pipe(
+        Layer.provideMerge(layerExecutionPlans),
         Layer.provideMerge(layerRuntimeDependencies),
         Layer.provide(layerLauncher),
         Layer.provide(layerNetwork),

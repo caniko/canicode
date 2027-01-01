@@ -77,29 +77,6 @@ describe("chat canvas layout", () => {
   });
 });
 
-describe("html preview lane", () => {
-  const wide = (
-    width: number,
-    options: Partial<Parameters<typeof resolveChatCanvasLayout>[0]> = {},
-    maxHtmlPreviewWidth = 1152,
-  ) =>
-    resolveChatCanvasLayout({
-      container: { width, height: 900 },
-      preview: null,
-      maxChatWidth: 736,
-      maxHtmlPreviewWidth,
-      composerHeight: 180,
-      ...options,
-    });
-  it("widens around a chat column that stays where it was", () => {
-    const result = wide(1600);
-    expect(result.chat).toEqual(wide(1600, {}, 736).chat);
-    expect(result.htmlPreview).toEqual({ left: 224, width: 1152 });
-    expect(wide(1200).htmlPreview).toEqual({ left: 48, width: 1104 });
-    expect(wide(1600, {}, 1600).htmlPreview).toEqual({ left: 48, width: 1504 });
-  });
-});
-
 describe("workspace card beside chat", () => {
   const withCard = (width: number, player: ChatCanvasPreview | null = null, maxChatWidth = 736) =>
     resolveChatCanvasLayout({

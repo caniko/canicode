@@ -541,8 +541,10 @@ it("records from the first connected microphone in the saved order", async () =>
   const previous = getClientSettings();
   using cleanup = new DisposableStack();
   cleanup.defer(() => __setClientSettingsForTests(previous));
-  // A single saved microphone from before the order existed comes first.
-  __setClientSettingsForTests({ ...previous, voiceMicrophone: "yeti", voiceMicrophones: [] });
+  __setClientSettingsForTests({
+    ...previous,
+    voiceMicrophones: [{ kind: "device", deviceId: "yeti", label: "" }],
+  });
   const input = (deviceId: string, label: string) =>
     ({ deviceId, label, groupId: deviceId, kind: "audioinput" }) as MediaDeviceInfo;
   const yeti = input("yeti", "Blue Yeti");

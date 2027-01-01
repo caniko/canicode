@@ -21,8 +21,8 @@ import {
 vi.mock("./vendor/ghostty-vt.wasm?url", async () => ({
   default: (await import("./vendor/ghostty-vt.wasm?inline")).default,
 }));
-vi.mock("./vendor/ghostty-write-pty.wasm?url&no-inline", async () => ({
-  default: (await import("./vendor/ghostty-write-pty.wasm?inline")).default,
+vi.mock("../../../../../crates/t3-terminal/assets/ghostty-write-pty.wasm?url&no-inline", async () => ({
+  default: (await import("../../../../../crates/t3-terminal/assets/ghostty-write-pty.wasm?inline")).default,
 }));
 
 describe("GhosttyTerminalSurface visibility", () => {

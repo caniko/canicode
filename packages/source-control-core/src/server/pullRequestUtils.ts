@@ -15,10 +15,6 @@ export function toIsoUtc(value: string): string {
   return Option.match(DateTime.make(value), { onNone: () => value, onSome: DateTime.formatIso });
 }
 
-export function normalizeRefName(refName: string): string {
-  return refName.replace(/^refs\/heads\//, "");
-}
-
 export function normalizeHost(host: string): string {
   return host.trim().toLowerCase();
 }

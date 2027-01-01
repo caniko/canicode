@@ -183,6 +183,22 @@ function uploadedReference(
       };
 }
 
+function reusableNormalizedDescriptor(
+  environmentId: EnvironmentId,
+  attachment: DraftComposerAttachment,
+): ChatImageAttachment | undefined {
+  if (
+    attachment.type !== "image" ||
+    attachment.uploadEnvironmentId !== environmentId ||
+    attachment.uploadedAttachmentId === undefined ||
+    attachment.uploadedDescriptor === undefined ||
+    attachment.uploadedDescriptor.id !== attachment.uploadedAttachmentId
+  ) {
+    return undefined;
+  }
+  return attachment.uploadedDescriptor;
+}
+
 function attachmentUploadInput(
   environmentId: EnvironmentId,
   attachment: DraftComposerAttachment,
@@ -346,18 +362,16 @@ export const uploadComposerAttachment = Effect.fn("uploadComposerAttachment")(fu
   attachment: DraftComposerAttachment,
   onProgress?: (progress: number) => void,
 ) {
-  const upload = yield* Effect.try({
-    try: () => {
-      requireUploadAccess(environmentId);
-      return attachmentUploadInput(environmentId, attachment);
-    },
+  yield* Effect.try({
+    try: () => requireUploadAccess(environmentId),
     catch: attachmentUploadError,
   });
-  const storedDescriptor = attachment.type === "image" ? attachment.uploadedDescriptor : undefined;
+  const isNormalizedJxl = attachment.type === "image" && attachment.mimeType === "image/jxl";
+  const storedDescriptor = reusableNormalizedDescriptor(environmentId, attachment);
   if (
     attachment.uploadEnvironmentId === environmentId &&
     attachment.uploadedAttachmentId !== undefined &&
-    (upload.type !== "normalized-image" || storedDescriptor?.id === attachment.uploadedAttachmentId)
+    (!isNormalizedJxl || storedDescriptor !== undefined)
   ) {
     const verification = yield* verifyPersistedAttachmentUpload({
       registry: appAtomRegistry,
@@ -369,13 +383,24 @@ export const uploadComposerAttachment = Effect.fn("uploadComposerAttachment")(fu
       return yield* attachmentUploadError(verification.error);
     }
     if (verification.status === "verified") {
-      return upload.type === "normalized-image"
-        ? storedDescriptor!
+      return isNormalizedJxl && storedDescriptor !== undefined
+        ? storedDescriptor
         : attachment.uploadedAttachmentId;
     }
+    if (
+      !isFileBackedComposerAttachment(attachment) &&
+      (attachment.type !== "image" || attachment.dataUrl === undefined)
+    ) {
+      return yield* attachmentUploadError(
+        new Error(m(msg("This attachment is no longer available. Attach the file again."))),
+      );
+    }
   }
-  yield* Effect.try({
-    try: () => requireUploadAccess(environmentId),
+  const upload = yield* Effect.try({
+    try: () => {
+      requireUploadAccess(environmentId);
+      return attachmentUploadInput(environmentId, attachment);
+    },
     catch: attachmentUploadError,
   });
   if (
@@ -498,7 +523,7 @@ export const prepareTurnAttachments = Effect.fn("prepareTurnAttachments")(functi
       uploadedAttachments.push(...(yield* inlineImages([attachment])));
       continue;
     }
-    if (normalized) {
+    if (normalized && reusableNormalizedDescriptor(environmentId, attachment) === undefined) {
       yield* Effect.try({
         try: () => attachmentUploadInput(environmentId, attachment),
         catch: attachmentUploadError,

@@ -349,9 +349,9 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   const path = yield* Path.Path;
   const isLiveHome =
     resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, DEFAULT_HOME_DIRECTORY);
+  delete output.T3CODE_HOME;
   if (isLiveHome) {
     delete output.CANICODE_HOME;
-    delete output.T3CODE_HOME;
   } else {
     output.CANICODE_HOME = resolvedBaseDir;
   }

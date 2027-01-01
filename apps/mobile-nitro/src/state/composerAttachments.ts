@@ -21,6 +21,7 @@ import { nextPastedTextFileName } from "@t3tools/client-runtime/text-paste";
 import {
   type AttachmentCreateUploadUrlInput,
   AuthOrchestrationOperateScope,
+  type ChatAttachment,
   type ChatFileAttachment,
   type ChatImageAttachment,
   type EnvironmentId,
@@ -29,6 +30,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ServerConfig,
+  type SyncedComposerDraftAttachmentSource,
 } from "@t3tools/contracts";
 import { T3UIKit, type PickedAttachment } from "app-t3uikit";
 import * as Effect from "effect/Effect";
@@ -56,6 +58,9 @@ import {
 export type DraftAttachment = PickedAttachment & {
   readonly id: string;
   readonly kind: "image" | "video" | "file";
+  readonly uploadedAttachmentId?: string;
+  readonly uploadEnvironmentId?: EnvironmentId;
+  readonly source?: SyncedComposerDraftAttachmentSource;
   readonly normalizedUpload?: {
     readonly environmentId: EnvironmentId;
     readonly descriptor: ChatImageAttachment;
@@ -76,7 +81,25 @@ type UploadRequest = {
 };
 
 const EMPTY: ReadonlyArray<DraftAttachment> = [];
-const draftsAtom = Atom.make<Readonly<Record<string, Draft>>>({}).pipe(Atom.keepAlive);
+export const composerDraftAttachmentsAtom = Atom.make<Readonly<Record<string, Draft>>>({}).pipe(
+  Atom.keepAlive,
+);
+const draftsAtom = composerDraftAttachmentsAtom;
+
+export function setRemoteDraftAttachments(
+  key: string,
+  environmentId: EnvironmentId,
+  attachments: ReadonlyArray<DraftAttachment>,
+): void {
+  const current = appAtomRegistry.get(draftsAtom);
+  const next = { ...current };
+  if (attachments.length === 0) {
+    delete next[key];
+  } else {
+    next[key] = { environmentId, attachments };
+  }
+  appAtomRegistry.set(draftsAtom, next);
+}
 const draftAttachmentsAtom = Atom.family((key: string) =>
   Atom.map(draftsAtom, (drafts) => drafts[key]?.attachments ?? EMPTY),
 );
@@ -166,9 +189,25 @@ function attachmentReference(
   id: string,
 ): ChatImageAttachment | ChatFileAttachment {
   const fields = { id, name: attachment.name, sizeBytes: attachment.sizeBytes };
-  return attachment.kind === "image"
-    ? { type: "image", ...fields, mimeType: imageMimeType(attachment) }
-    : { type: "file", ...fields, mimeType: attachment.mimeType };
+  if (attachment.kind === "image") {
+    const source =
+      attachment.source && "kind" in attachment.source && attachment.source.kind === "snap-shot"
+        ? attachment.source
+        : undefined;
+    return {
+      type: "image",
+      ...fields,
+      mimeType: imageMimeType(attachment),
+      ...(source !== undefined ? { source } : {}),
+    };
+  }
+  const source = attachment.source && "_tag" in attachment.source ? attachment.source : undefined;
+  return {
+    type: "file",
+    ...fields,
+    mimeType: attachment.mimeType,
+    ...(source !== undefined ? { source } : {}),
+  };
 }
 
 const UPLOAD_STALL_CHECK_MS = 10_000;
@@ -256,7 +295,7 @@ const uploadAttachment = Effect.fn("ComposerAttachments.upload")(function* (
     });
     if (verification.status === "verified") return saved.descriptor;
     if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
-    recordNormalizedUpload(request);
+    clearCompletedUpload(request);
   }
   const checkHttpOrigin = () => {
     void runAtomCommand(appAtomRegistry, attachmentCommands.checkHttpOrigin, environmentId, {
@@ -319,30 +358,80 @@ const uploadRequestsAtom = Atom.make((get) =>
     }
     const config = get(serverEnvironment.configValueAtom(environmentId));
     return attachments
-      .filter((attachment) => canUpload(attachment, config))
+      .filter((attachment) => attachment.path !== "" && canUpload(attachment, config))
       .map((attachment) => ({ environmentId, attachment }));
   }),
 ).pipe(Atom.withLabel("nitro:composer-attachment-upload-requests"));
 
-function recordNormalizedUpload(request: UploadRequest, descriptor?: ChatImageAttachment): void {
+function clearCompletedUpload(request: UploadRequest): void {
+  const { environmentId, attachment } = request;
+  normalizedUploads.delete(uploadKey(environmentId, attachment.id));
+  const drafts = appAtomRegistry.get(draftsAtom);
+  for (const [draftKey, draft] of Object.entries(drafts)) {
+    if (draft.environmentId !== environmentId) continue;
+    const current = draft.attachments.find((candidate) => candidate.id === attachment.id);
+    if (
+      current === undefined ||
+      (current.normalizedUpload === undefined &&
+        current.uploadedAttachmentId === undefined &&
+        current.uploadEnvironmentId === undefined)
+    ) {
+      continue;
+    }
+    appAtomRegistry.set(draftsAtom, {
+      ...appAtomRegistry.get(draftsAtom),
+      [draftKey]: {
+        ...draft,
+        attachments: draft.attachments.map((candidate) => {
+          if (candidate !== current) return candidate;
+          const {
+            normalizedUpload: _clearedNormalized,
+            uploadedAttachmentId: _clearedId,
+            uploadEnvironmentId: _clearedEnv,
+            ...rest
+          } = candidate;
+          return rest;
+        }),
+      },
+    });
+  }
+}
+
+function recordCompletedUpload(request: UploadRequest, result: UploadResult): void {
   const { environmentId, attachment } = request;
   const key = uploadKey(environmentId, attachment.id);
+  const descriptor = typeof result === "string" ? undefined : result;
+  const uploadedAttachmentId = typeof result === "string" ? result : result.id;
   if (descriptor === undefined) normalizedUploads.delete(key);
   else normalizedUploads.set(key, descriptor);
   const drafts = appAtomRegistry.get(draftsAtom);
   for (const [draftKey, draft] of Object.entries(drafts)) {
     if (draft.environmentId !== environmentId) continue;
     const current = draft.attachments.find((candidate) => candidate.id === attachment.id);
-    if (current === undefined || current.normalizedUpload?.descriptor === descriptor) continue;
+    if (
+      current === undefined ||
+      (current.uploadedAttachmentId === uploadedAttachmentId &&
+        current.uploadEnvironmentId === environmentId &&
+        current.normalizedUpload?.descriptor === descriptor)
+    ) {
+      continue;
+    }
     appAtomRegistry.set(draftsAtom, {
       ...appAtomRegistry.get(draftsAtom),
       [draftKey]: {
         ...draft,
-        attachments: draft.attachments.map((candidate) =>
-          candidate === current
-            ? { ...candidate, normalizedUpload: descriptor && { environmentId, descriptor } }
-            : candidate,
-        ),
+        attachments: draft.attachments.map((candidate) => {
+          if (candidate !== current) return candidate;
+          const { normalizedUpload: _previousNormalized, ...rest } = candidate;
+          return {
+            ...rest,
+            uploadedAttachmentId,
+            uploadEnvironmentId: environmentId,
+            ...(descriptor !== undefined
+              ? { normalizedUpload: { environmentId, descriptor } }
+              : {}),
+          };
+        }),
       },
     });
   }
@@ -355,10 +444,7 @@ function createRegistry() {
     environmentId: (request) => request.environmentId,
     concurrencyPerEnvironment: 3,
     upload: uploadAttachment,
-    onUploaded: (request, result) =>
-      Effect.sync(() =>
-        recordNormalizedUpload(request, typeof result === "string" ? undefined : result),
-      ),
+    onUploaded: (request, result) => Effect.sync(() => recordCompletedUpload(request, result)),
     onChange: (statuses) => {
       for (const key of normalizedUploads.keys()) {
         if (statuses[key] === undefined) normalizedUploads.delete(key);
@@ -380,6 +466,15 @@ export function retryAttachmentUpload(environmentId: EnvironmentId, attachmentId
   uploads().retry(uploadKey(environmentId, attachmentId));
 }
 
+export function invalidateAttachmentUpload(
+  environmentId: EnvironmentId,
+  attachmentId: string,
+): void {
+  const key = uploadKey(environmentId, attachmentId);
+  normalizedUploads.delete(key);
+  registry?.restart(key);
+}
+
 function setDraft(
   key: string,
   environmentId: EnvironmentId,
@@ -389,14 +484,19 @@ function setDraft(
   const { [key]: _previous, ...rest } = appAtomRegistry.get(draftsAtom);
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
   const scoped = attachments.map((attachment) => {
-    if (attachment.normalizedUpload === undefined) return attachment;
-    if (
-      attachment.normalizedUpload.environmentId === environmentId &&
-      (config === null || shouldNormalizeJxl(attachment, config))
-    ) {
-      return attachment;
+    let next = attachment;
+    if (next.uploadEnvironmentId !== undefined && next.uploadEnvironmentId !== environmentId) {
+      const { uploadedAttachmentId: _id, uploadEnvironmentId: _env, ...local } = next;
+      next = local;
     }
-    const { normalizedUpload: _reference, ...local } = attachment;
+    if (next.normalizedUpload === undefined) return next;
+    if (
+      next.normalizedUpload.environmentId === environmentId &&
+      (next.path === "" || config === null || shouldNormalizeJxl(next, config))
+    ) {
+      return next;
+    }
+    const { normalizedUpload: _reference, ...local } = next;
     return local;
   });
   appAtomRegistry.set(
@@ -457,6 +557,34 @@ export function restoreDraftAttachments(
   ]);
 }
 
+/** Moves draft attachments between keys without deleting their cached files or uploads. */
+export function moveDraftAttachments(
+  fromKey: string,
+  toKey: string,
+  environmentId: EnvironmentId,
+): void {
+  const attachments = readDraftAttachments(fromKey);
+  if (attachments.length === 0) return;
+  const release = holdDraftAttachments(environmentId, attachments);
+  try {
+    restoreDraftAttachments(toKey, environmentId, attachments);
+    setDraft(fromKey, environmentId, EMPTY);
+  } finally {
+    release();
+  }
+}
+
+/** Keeps `attachments`'s uploads alive until `release` without mutating the draft store. */
+export function holdDraftAttachments(
+  environmentId: EnvironmentId,
+  attachments: ReadonlyArray<DraftAttachment>,
+): () => void {
+  const releases = attachments.map((attachment) => uploads().hold({ environmentId, attachment }));
+  return () => {
+    for (const release of releases) release();
+  };
+}
+
 /**
  * Takes `attachments` out of the draft for a send, keeping their uploads until `release`, so a
  * failed send puts them back ({@linkcode restoreDraftAttachments}) without uploading again.
@@ -465,17 +593,35 @@ export function takeDraftAttachments(
   key: string,
   environmentId: EnvironmentId,
   attachments: ReadonlyArray<DraftAttachment>,
+  expectedUploadIds?: ReadonlyMap<string, string>,
 ): () => void {
-  const releases = attachments.map((attachment) => uploads().hold({ environmentId, attachment }));
-  const ids = new Set(attachments.map((attachment) => attachment.id));
+  const release = holdDraftAttachments(environmentId, attachments);
+  const byId = new Map(attachments.map((attachment) => [attachment.id, attachment] as const));
   setDraft(
     key,
     environmentId,
-    readDraftAttachments(key).filter((attachment) => !ids.has(attachment.id)),
+    readDraftAttachments(key).filter((current) => {
+      const submitted = byId.get(current.id);
+      if (submitted === undefined) return true;
+      const expectedUploadId = expectedUploadIds?.get(current.id) ?? submitted.uploadedAttachmentId;
+      if (
+        current.uploadedAttachmentId !== undefined &&
+        expectedUploadId !== undefined &&
+        current.uploadedAttachmentId !== expectedUploadId
+      ) {
+        return true;
+      }
+      if (
+        current.uploadEnvironmentId !== undefined &&
+        submitted.uploadEnvironmentId !== undefined &&
+        current.uploadEnvironmentId !== submitted.uploadEnvironmentId
+      ) {
+        return true;
+      }
+      return false;
+    }),
   );
-  return () => {
-    for (const release of releases) release();
-  };
+  return release;
 }
 
 /** apps/mobile's composerAttachmentUploadBlockReason: a failed upload blocks send until retried. */
@@ -505,14 +651,47 @@ export function useAttachmentUploadStatuses() {
 const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   request: UploadRequest,
 ) {
+  if (
+    request.attachment.path === "" &&
+    request.attachment.uploadedAttachmentId !== undefined &&
+    request.attachment.uploadEnvironmentId === request.environmentId
+  ) {
+    const verification = yield* verifyPersistedAttachmentUpload({
+      registry: appAtomRegistry,
+      createAssetUrl: assetEnvironment.createUrl,
+      environmentId: request.environmentId,
+      attachmentId: request.attachment.uploadedAttachmentId,
+    });
+    if (verification.status === "verified") {
+      return request.attachment.normalizedUpload?.environmentId === request.environmentId
+        ? request.attachment.normalizedUpload.descriptor
+        : request.attachment.uploadedAttachmentId;
+    }
+    if (verification.status === "failed") {
+      return yield* attachmentUploadError(verification.error);
+    }
+    return yield* attachmentUploadError(
+      new Error(mNow(msg("This attachment is no longer available. Attach the file again."))),
+    );
+  }
   const queue = uploads();
   const key = uploadKey(request.environmentId, request.attachment.id);
   // An upload that finished earlier can outlive the server's pending-upload sweep.
   const finishedEarlier = queue.status(key)?.status === "ready";
-  const result = yield* queue.upload(request);
+  let result = yield* queue.upload(request);
+  const expectedId =
+    request.attachment.uploadEnvironmentId === request.environmentId
+      ? request.attachment.uploadedAttachmentId
+      : undefined;
+  const resultId = typeof result === "string" ? result : result.id;
+  if (expectedId !== undefined && resultId !== expectedId) {
+    normalizedUploads.delete(key);
+    queue.restart(key);
+    result = yield* queue.upload(request);
+  }
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(request.environmentId));
   if ((typeof result !== "string") !== shouldNormalizeJxl(request.attachment, config)) {
-    recordNormalizedUpload(request);
+    clearCompletedUpload(request);
     queue.restart(key);
     return yield* queue.upload({
       ...request,
@@ -528,7 +707,7 @@ const uploadForSend = Effect.fn("ComposerAttachments.uploadForSend")(function* (
   });
   if (verification.status === "verified") return result;
   if (verification.status === "failed") return yield* attachmentUploadError(verification.error);
-  if (typeof result !== "string") recordNormalizedUpload(request);
+  clearCompletedUpload(request);
   queue.restart(key);
   return yield* queue.upload({
     ...request,
@@ -566,9 +745,21 @@ export async function uploadAttachmentsForSend(
       Effect.match({
         onSuccess: (results) => ({
           _tag: "Ready" as const,
-          references: results.map((result, index) =>
-            typeof result === "string" ? attachmentReference(attachments[index]!, result) : result,
-          ),
+          references: results.map((result, index) => {
+            const attachment = attachments[index]!;
+            if (typeof result === "string") {
+              return attachmentReference(attachment, result);
+            }
+            const imageSource =
+              attachment.source &&
+              "kind" in attachment.source &&
+              attachment.source.kind === "snap-shot"
+                ? attachment.source
+                : undefined;
+            return imageSource !== undefined && result.source === undefined
+              ? { ...result, source: imageSource }
+              : result;
+          }),
           draftAttachments: attachments.map((attachment, index) => {
             const result = results[index]!;
             if (typeof result !== "string") {
@@ -713,29 +904,80 @@ export async function addPastedTextAttachment(input: {
       width: 0,
       height: 0,
       thumbnailPath: "",
+      source: { _tag: "pasted-text" },
     },
   ]);
   return true;
+}
+
+export function remoteDraftImageDescriptor(
+  attachment: DraftAttachment,
+  environmentId: EnvironmentId,
+): ChatImageAttachment | undefined {
+  if (attachment.normalizedUpload?.environmentId === environmentId) {
+    return attachment.normalizedUpload.descriptor;
+  }
+  if (
+    attachment.kind === "image" &&
+    attachment.path === "" &&
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId === environmentId
+  ) {
+    return {
+      type: "image",
+      id: attachment.uploadedAttachmentId,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+  }
+  return undefined;
+}
+
+export function remoteDraftAttachmentDescriptor(
+  attachment: DraftAttachment,
+  environmentId: EnvironmentId,
+): ChatAttachment | undefined {
+  const imageDescriptor = remoteDraftImageDescriptor(attachment, environmentId);
+  if (imageDescriptor !== undefined) {
+    return imageDescriptor;
+  }
+  if (
+    attachment.path === "" &&
+    attachment.uploadedAttachmentId !== undefined &&
+    attachment.uploadEnvironmentId === environmentId
+  ) {
+    return {
+      type: "file",
+      id: attachment.uploadedAttachmentId,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+    };
+  }
+  return undefined;
 }
 
 export function previewDraftAttachments(
   attachments: ReadonlyArray<DraftAttachment>,
   id: string,
   environmentId: EnvironmentId,
-  openUploaded: (image: ChatImageAttachment, gallery: ChatImageAttachment[]) => void,
+  openUploaded: (attachment: ChatAttachment, gallery: ChatAttachment[]) => void,
 ): void {
   const selected = attachments.find((attachment) => attachment.id === id);
   if (selected === undefined) return;
-  const uploaded = selected.normalizedUpload;
-  if (uploaded?.environmentId === environmentId) {
+  const uploadedDescriptor = remoteDraftAttachmentDescriptor(selected, environmentId);
+  if (uploadedDescriptor !== undefined) {
     openUploaded(
-      uploaded.descriptor,
-      attachments.flatMap(({ normalizedUpload }) =>
-        normalizedUpload?.environmentId === environmentId ? [normalizedUpload.descriptor] : [],
-      ),
+      uploadedDescriptor,
+      attachments.flatMap((attachment) => {
+        const descriptor = remoteDraftAttachmentDescriptor(attachment, environmentId);
+        return descriptor !== undefined ? [descriptor] : [];
+      }),
     );
     return;
   }
+  if (selected.path === "") return;
   const isRawJxl = (attachment: DraftAttachment) =>
     isAndroidRawJxl(attachment) || isAndroidRawJxl({ name: attachment.path });
   picker ??= new T3UIKit();
@@ -743,14 +985,15 @@ export function previewDraftAttachments(
     picker.openCacheFile(selected.path, selected.name);
     return;
   }
-  const local =
-    Platform.OS === "android"
-      ? attachments.filter((attachment) => !isRawJxl(attachment))
-      : attachments;
+  const local = attachments.filter(
+    (attachment) => attachment.path !== "" && (Platform.OS !== "android" || !isRawJxl(attachment)),
+  );
+  const selectedIndex = local.indexOf(selected);
+  if (selectedIndex < 0) return;
   picker.previewCacheFiles(
     local.map((attachment) => attachment.path),
     local.map((attachment) => attachment.name),
-    local.indexOf(selected),
+    selectedIndex,
   );
 }
 

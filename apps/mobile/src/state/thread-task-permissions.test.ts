@@ -528,6 +528,22 @@ describe("mobile task permissions", () => {
     );
   });
 
+  it("honors a synchronized plan interactionMode override when sending an existing-thread draft", async () => {
+    state.grantedEnvironments.add("secondary");
+    Object.assign(state.draft, { interactionMode: "plan" });
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    expect(composer.interactionMode).toBe("plan");
+    expect(await composer.onSendMessage()).toBe("message");
+    expect(state.enqueue).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: "secondary",
+        threadId: "thread",
+        text: "Keep my draft",
+        interactionMode: "plan",
+      }),
+    );
+  });
+
   it("queues a goal command with the thread's settings and leaves the draft alone", async () => {
     state.grantedEnvironments.add("secondary");
     state.draft.modelSelection = {

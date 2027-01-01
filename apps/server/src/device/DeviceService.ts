@@ -20,12 +20,12 @@ import {
   type DeviceOpenInput,
   type DevicePlatform,
   DevicePlatformUnavailableError,
+  type DeviceServiceState as BaseDeviceServiceState,
   type DeviceMobileError,
   type DeviceSelection,
   DeviceSelectionMeta,
   type DeviceToolOpenResult,
   DeviceToolUnavailableError,
-  type DeviceServiceState,
   type DeviceSession,
   type DeviceShutdownInput,
   type DeviceSummary,
@@ -69,6 +69,7 @@ import {
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -105,6 +106,19 @@ import {
   type MobileDiscovery,
   type MobileRoute,
 } from "./DeviceHubOperations.ts";
+import * as AndroidShare from "./AndroidShareDeviceHost.ts";
+import { AndroidShareAdvertisedState } from "../../../../packages/contracts/src/androidShare.ts";
+
+// DeviceServiceState and device_list both preserve hostStatuses on the wire.
+// The phone's status detail carries only the public, schema-checked snapshot.
+const encodeShare = Schema.encodeSync(Schema.fromJsonString(AndroidShareAdvertisedState));
+
+type DeviceServiceState = BaseDeviceServiceState & {
+  readonly androidShares?: ReadonlyArray<AndroidShareAdvertisedState>;
+};
+
+const isShare = (host: DeviceHost.DeviceHost["Service"]): host is AndroidShare.Service =>
+  "hostKind" in host && host.hostKind === "android_share";
 
 export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
 
@@ -167,6 +181,7 @@ export interface DeviceScreenshot {
 
 export interface DeviceReadiness extends DeviceHost.DeviceHostReady {
   readonly hostId: DeviceHostId;
+  readonly androidShare?: Pick<AndroidShare.Service, "use">;
 }
 
 export interface DeviceAgentReadiness extends DeviceReadiness {
@@ -652,11 +667,16 @@ export class DeviceService extends Context.Service<
     ) => Effect.Effect<void, DeviceToolUnavailableError>;
     readonly close: (input: DeviceCloseInput) => Effect.Effect<void, DeviceError>;
     readonly shutdown: (input: DeviceShutdownInput) => Effect.Effect<void, DeviceError>;
-    readonly detail: (input: DeviceDetailInput) => Effect.Effect<DeviceDetail, DeviceError>;
-    readonly action: (input: DeviceActionInput) => Effect.Effect<DeviceDetail, DeviceError>;
+    readonly detail: (
+      input: DeviceDetailInput & { readonly threadId?: ThreadId },
+    ) => Effect.Effect<DeviceDetail, DeviceError>;
+    readonly action: (
+      input: DeviceActionInput & { readonly threadId?: ThreadId },
+    ) => Effect.Effect<DeviceDetail, DeviceError>;
     readonly screenshot: (input: {
       readonly hostId?: DeviceHostId | undefined;
       readonly deviceId: DeviceId;
+      readonly threadId?: ThreadId | undefined;
     }) => Effect.Effect<DeviceScreenshot, DeviceError>;
     /**
      * The device an id names in the last listing. Ids are unique per host, not across hosts (an
@@ -795,6 +815,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     ),
   );
   const initialSettings = yield* readDeviceSettings;
+  const share = Array.from(hosts.values()).find(isShare);
+  const shareState = share ? yield* share.listAdvertisedStates : undefined;
 
   const statePubSub = yield* PubSub.unbounded<DeviceServiceState>();
   const initialHosts = yield* Effect.forEach(hosts.values(), (host) => host.summary);
@@ -806,6 +828,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       supportsToolInspection: true,
       supportsSimlockHosts: true,
       hosts: initialHosts,
+      ...(shareState ? { androidShares: shareState } : {}),
       hostStatus: initialSettings.enabled ? "idle" : "disabled",
       hostStatuses: {},
       devices: [],
@@ -973,6 +996,59 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       Effect.uninterruptible,
     );
 
+  // Read the latest generation inside the state update: delayed notifications and
+  // listings must not restore a retired session or remove its successor.
+  const publishShare = (host: AndroidShare.Service) =>
+    publish((state) => {
+      const view = host.view();
+      const deviceId = view.reservation
+        ? AndroidShare.handle({
+            reservationId: view.reservation.reservationId,
+            deviceId: view.deviceId,
+          })
+        : view.deviceId;
+      const devices = state.devices.filter((device) => device.hostId !== host.id);
+      if (state.hostStatus !== "disabled" && view.policy.enabled) {
+        devices.push({
+          hostId: host.id,
+          id: deviceId,
+          name: host.label,
+          platform: "android",
+          version: "Android",
+          physical: true,
+          booted: view.activeSessionExpiresAt !== null,
+        });
+      }
+      return {
+        ...state,
+        androidShares: [view],
+        devices,
+        hostStatuses: {
+          ...state.hostStatuses,
+          [host.id]: {
+            status:
+              !view.policy.enabled || state.hostStatus === "disabled"
+                ? "disabled"
+                : view.activeSessionExpiresAt
+                  ? "ready"
+                  : "idle",
+            detail: encodeShare(view),
+          },
+        },
+        sessions: state.sessions.filter(
+          (session) =>
+            session.hostId !== host.id ||
+            (session.deviceId === deviceId && session.threadId === view.owner?.threadId),
+        ),
+      };
+    });
+  if (share) {
+    yield* share.subscribeAdvertisedStates.pipe(
+      Stream.runForEach(() => publishShare(share)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* publishShare(share);
+  }
   yield* Effect.addFinalizer(() => publish((state) => ({ ...state, sessions: [] }), true));
 
   const resolveHost = Effect.fn("DeviceService.resolveHost")(function* (
@@ -994,7 +1070,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     status: DeviceServiceState["hostStatuses"][string],
   ) =>
     Effect.suspend(() =>
-      !hosts.has(hostId)
+      !hosts.has(hostId) || hostId === share?.id
         ? SynchronizedRef.get(stateRef).pipe(Effect.map(({ state }) => state))
         : publish((state) => {
             const previous = state.hostStatuses[hostId];
@@ -1136,7 +1212,17 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const currentReadiness: DeviceService["Service"]["currentReadiness"] = (hostId) =>
     resolveHost(hostId).pipe(
       Effect.flatMap((host) =>
-        host.current.pipe(Effect.map((ready) => (ready ? { hostId: host.id, ...ready } : null))),
+        host.current.pipe(
+          Effect.map((ready) =>
+            ready
+              ? {
+                  hostId: host.id,
+                  ...ready,
+                  ...(isShare(host) ? { androidShare: { use: host.use } } : {}),
+                }
+              : null,
+          ),
+        ),
       ),
       Effect.orElseSucceed(() => null),
     );
@@ -1154,6 +1240,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const refresh = Effect.fn("DeviceService.refresh")(function* (ready: DeviceReadiness) {
     const host = hosts.get(ready.hostId);
+    if (host && isShare(host)) {
+      yield* host.listAdvertisedStates;
+      return yield* publishShare(host);
+    }
     // A session opened while the listing ran is on a device the listing could
     // not have seen yet; only sessions from before it can be pruned by it.
     const sessionKey = (session: DeviceSession) =>
@@ -1211,6 +1301,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       hosts.values(),
       (host) =>
         Effect.gen(function* () {
+          if (isShare(host)) {
+            yield* host.listAdvertisedStates;
+            yield* publishShare(host);
+            return;
+          }
           const ready = yield* readinessIfSupported(host.id);
           if (ready) yield* refresh(ready);
         }).pipe(
@@ -1357,6 +1452,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     return availability;
   });
 
+  const pendingShareOpens = new Map<DeviceOpenInput, Deferred.Deferred<void>>();
+
   const startDevice = Effect.fn("DeviceService.startDevice")(function* (
     host: DeviceHost.DeviceHost["Service"],
     ready: DeviceReadiness,
@@ -1450,6 +1547,79 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   ) {
     const host = yield* resolveHost(input.hostId);
     yield* ensurePlatform(host, input.platform);
+      if (isShare(host)) {
+        const cancel = Deferred.makeUnsafe<void>();
+        const pending = { ...input, hostId: host.id };
+        pendingShareOpens.set(pending, cancel);
+        const opening = Effect.gen(function* () {
+          const consent = yield* readDeviceSettings;
+          if (!consent.enabled || !consent.agentAccessEnabled)
+            return yield* new DeviceHostUnavailableError({
+              hostId: host.id,
+              reason: "Phone sharing is disabled.",
+            });
+          const reservation = yield* host.open(input, context?.workspaceRoot);
+          const session: DeviceSession = {
+            threadId: input.threadId,
+            hostId: host.id,
+            deviceId: AndroidShare.handle(reservation),
+            platform: "android",
+            openedAt: reservation.claimedAt,
+          };
+          return yield* host
+            .use(session, (binding) =>
+              lifecycleLock.withPermit(
+                Effect.gen(function* () {
+                  const settings = yield* readDeviceSettings;
+                  if (
+                    !settings.enabled ||
+                    !settings.agentAccessEnabled ||
+                    hosts.get(host.id) !== host ||
+                    !binding.valid() ||
+                    (yield* Deferred.isDone(cancel))
+                  )
+                    return yield* new DeviceHostUnavailableError({
+                      hostId: host.id,
+                      reason: "Phone sharing ended while opening.",
+                    });
+                  yield* publishShare(host);
+                  yield* publish((state) =>
+                    binding.valid()
+                      ? {
+                          ...state,
+                          sessions: [
+                            ...state.sessions.filter((s) => s.hostId !== host.id),
+                            session,
+                          ],
+                        }
+                      : state,
+                  );
+                  return session;
+                }),
+              ),
+            )
+            .pipe(Effect.onError(() => host.release(session).pipe(Effect.ignore)));
+        });
+        return yield* Effect.raceFirst(
+          opening,
+          Deferred.await(cancel).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new DeviceHostUnavailableError({
+                  hostId: host.id,
+                  reason: "Phone opening cancelled.",
+                }),
+              ),
+            ),
+          ),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              pendingShareOpens.delete(pending);
+            }),
+          ),
+        );
+      }
     const ready = yield* readiness(host.id);
     let state = yield* refresh(ready);
     let device = findDevice(state, host.id, input.deviceId);
@@ -2025,6 +2195,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       // Open publishes under the same lock; an old close must not release a reopened claim.
       const closing = yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
+          for (const [pending, cancel] of pendingShareOpens) {
+            if (
+              input.threadId === pending.threadId &&
+              (!input.hostId || input.hostId === pending.hostId) &&
+              (!input.deviceId || input.deviceId === pending.deviceId)
+            ) {
+              Deferred.doneUnsafe(cancel, Effect.void);
+            }
+          }
           const { state } = yield* SynchronizedRef.get(stateRef);
           const matches = (session: DeviceSession) =>
             session.threadId === input.threadId &&
@@ -2048,6 +2227,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           for (const session of ending) {
             if (bound.has(session)) continue;
             const host = yield* resolveHost(session.hostId);
+            if (isShare(host)) {
+              yield* host.release(session);
+              yield* publishShare(host);
+              continue;
+            }
             const ready = yield* host.current;
             // A lost SSH tunnel does not establish that the remote daemon stopped.
             if (!ready && (yield* host.summary).kind === "ssh")
@@ -2072,6 +2256,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             }
             yield* releaseLaunchers(ending);
             for (const { session, binding } of targets) {
+              if (session.hostId === share?.id) continue;
               if (ended.has(session)) return yield* interrupted();
               if (binding) {
                 // Validate again after launcher cleanup and any earlier shutdown.
@@ -2136,6 +2321,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const shutdown: DeviceService["Service"]["shutdown"] = Effect.fn("DeviceService.shutdown")(
     function* (input) {
       const host = yield* resolveHost(input.hostId);
+      if (isShare(host))
+        return yield* new DeviceHostUnavailableError({
+          hostId: host.id,
+          reason: "Close the shared phone from its owning thread instead.",
+        });
       const binding = bindingFor(host.id, input.deviceId);
       if (binding) return yield* close({ ...binding.session, shutdown: true });
       yield* publish((current) => ({
@@ -2154,7 +2344,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     function* (input) {
       if ("threadId" in input && ended.has(input as DeviceSession)) return yield* interrupted();
       const { ready, device, run } = yield* resolveDevice(input.hostId, input.deviceId);
-      const bytes = yield* run(ready.devices.screenshot(device));
+      const bytes =
+        share && ready.hostId === share.id
+          ? yield* share.use(input, ({ ready, serial }) =>
+              ready.devices.screenshot({ ...device, id: serial }),
+            )
+          : yield* run(ready.devices.screenshot(device));
       const png = extractPng(bytes);
       if (png === undefined) {
         return yield* new DeviceOperationError({
@@ -2197,7 +2392,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const detail: DeviceService["Service"]["detail"] = Effect.fn("DeviceService.detail")(
     function* (input) {
       const { ready, device, run } = yield* resolveDevice(input.hostId, input.deviceId);
-      const read = yield* run(readDeviceDetail(ready, device.platform, device.id));
+      const read =
+        share && ready.hostId === share.id
+          ? yield* share.use(input, ({ ready, serial }) =>
+              readDeviceDetail(ready, "android", serial),
+            )
+          : yield* run(readDeviceDetail(ready, device.platform, device.id));
       return {
         hostId: ready.hostId,
         deviceId: device.id,
@@ -2211,6 +2411,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   const action: DeviceService["Service"]["action"] = Effect.fn("DeviceService.action")(
     function* (input) {
       const { ready, device, run } = yield* resolveDevice(input.hostId, input.deviceId);
+      if (share && ready.hostId === share.id) {
+        yield* share.use(input, ({ ready, serial }) =>
+          runDeviceAction(ready, "android", { ...input, deviceId: serial }),
+        );
+        return yield* detail(input);
+      }
       yield* run(runDeviceAction(ready, device.platform, input));
       return yield* detail({ hostId: ready.hostId, deviceId: device.id });
     },
@@ -2250,6 +2456,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         if (bound.has(claim) || !state.sessions.includes(claim)) return false;
         if (!(yield* idle)) return false;
         const host = yield* resolveHost(claim.hostId);
+        if (isShare(host)) return false;
         const ready = yield* host.current;
         if (!ready && (yield* host.summary).kind === "ssh") return false;
         if (ready?.releaseAgentSession) {
@@ -2381,6 +2588,28 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             reason:
               "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
           });
+        if (isShare(host)) {
+          return yield* host.use(input, ({ ready, serial }) =>
+            Effect.gen(function* () {
+              if (!ready.agentDevice)
+                return yield* new DeviceHostUnavailableError({
+                  hostId: host.id,
+                  reason: "The phone's agent daemon is unavailable.",
+                });
+              const configPath = yield* configureAgent(host.id, ready.agentDevice, input.deviceId);
+              const session = yield* agentDeviceSession(
+                input.threadId,
+                host.id,
+                input.deviceId,
+              ).pipe(Effect.provideService(Digest.Digest, digest));
+              return {
+                agentDeviceId: serial,
+                session,
+                args: ["--config", configPath, "--session", session],
+              };
+            }),
+          );
+        }
         const { configPath, agentDeviceId, boundSession, installDirectory } =
           yield* lifecycleLock.withPermit(
             Effect.gen(function* () {
@@ -2458,6 +2687,38 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               )
             )
               return Option.none();
+            if (share && target.hostId === share.id) {
+              return yield* share.use(target, ({ ready, serial }) =>
+                Effect.gen(function* () {
+                  if (!ready.agentDevice) return Option.none();
+                  const configPath = yield* configureAgent(
+                    share.id,
+                    ready.agentDevice,
+                    target.deviceId,
+                  );
+                  const args = [
+                    "--platform",
+                    "android",
+                    "--serial",
+                    serial,
+                    "--config",
+                    configPath,
+                    "--session",
+                    session,
+                  ];
+                  if (
+                    args.length !== targetArgs.length ||
+                    args.some((arg, i) => arg !== targetArgs[i])
+                  )
+                    return Option.none();
+                  const launcher = yield* launchers.bind({ session, targetArgs: args });
+                  boundLaunchers.set(session, launcher);
+                  // The isolated daemon is stopped on revocation, never by running a stale launcher.
+                  hostSessionLaunchers.add(session);
+                  return Option.some(launcher);
+                }),
+              );
+            }
             // A second lookup must not replace the live socket or its pinned arguments.
             const existing = binding && boundLaunchers.get(session);
             if (existing) return Option.some(existing);
@@ -2526,9 +2787,13 @@ export const make = Effect.gen(function* () {
   const secrets = yield* SecretResolver.SecretResolver;
   const scope = yield* Scope.Scope;
   const hosts = yield* DeviceHost.makeDeviceHostRegistry(localHost);
+  const sharedPhone = yield* Effect.serviceOption(AndroidShare.AndroidShareDeviceHost);
+  if (Option.isSome(sharedPhone) && !hosts.has(sharedPhone.value.id)) {
+    hosts.set(sharedPhone.value.id, sharedPhone.value);
+  }
   const digest = yield* Digest.Digest;
-  const configPath = (hostId: DeviceHostId, deviceId?: DeviceId) =>
-    agentDeviceConfigPath(config.stateDir, hostId, path, deviceId).pipe(
+  const configPath = (hostId: DeviceHostId, deviceId?: DeviceId, directory = config.stateDir) =>
+    agentDeviceConfigPath(directory, hostId, path, deviceId).pipe(
       Effect.provideService(Digest.Digest, digest),
     );
   const configureAgent = Effect.fn("DeviceService.configureAgent")(
@@ -2537,7 +2802,11 @@ export const make = Effect.gen(function* () {
       endpoint: DeviceHost.AgentDaemonEndpoint & { readonly stateDir?: string | undefined },
       deviceId?: DeviceId,
     ) {
-      const file = yield* configPath(hostId, deviceId);
+      const file = yield* configPath(
+        hostId,
+        deviceId,
+        hostId === AndroidShare.hostId ? endpoint.stateDir : undefined,
+      );
       yield* writeAgentDeviceConfig(file, endpoint);
       return file;
     },

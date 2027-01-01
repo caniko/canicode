@@ -1,11 +1,13 @@
 import {
   CommandId,
+  ComposerContextId,
   EnvironmentId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 
 const harness = vi.hoisted(() => ({
@@ -107,4 +109,89 @@ it("hands a send back to the composer when the normalized attachment cannot be s
   expect(appAtomRegistry.get(threadOutboxAtom)).toEqual([]);
   expect(harness.start).not.toHaveBeenCalled();
   expect(harness.discard).not.toHaveBeenCalled();
+});
+
+it("rebinds attachment context records to uploaded references when delivering a queued new chat", async () => {
+  const attachment = {
+    id: "local-pdf",
+    kind: "file",
+    path: "",
+    name: "spec.pdf",
+    mimeType: "application/pdf",
+    sizeBytes: 128,
+    width: 0,
+    height: 0,
+    thumbnailPath: "",
+    uploadedAttachmentId: "srv-pdf-1",
+    uploadEnvironmentId: EnvironmentId.make("host"),
+  } as const;
+  const chat: QueuedNewChat = {
+    environmentId: EnvironmentId.make("host"),
+    threadId: ThreadId.make("thread-rebind"),
+    messageId: MessageId.make("message-rebind"),
+    commandId: CommandId.make("command-rebind"),
+    projectId: ProjectId.make("project"),
+    projectTitle: "Project",
+    projectCwd: "/repo",
+    title: "Inspect spec",
+    text: "Inspect spec",
+    context: {
+      version: 1,
+      records: [
+        {
+          version: 1,
+          kind: "file",
+          contextId: ComposerContextId.make("file_local-pdf"),
+          label: "spec.pdf",
+          attachmentId: "local-pdf",
+          name: "spec.pdf",
+          mimeType: "application/pdf",
+          sizeBytes: 128,
+        },
+      ],
+    },
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    workspaceMode: "local",
+    branch: null,
+    startFromOrigin: false,
+    attachments: [attachment],
+    createdAt: "2026-09-05T00:00:00.000Z",
+  };
+  harness.upload.mockResolvedValueOnce({
+    _tag: "Ready",
+    references: [
+      {
+        type: "file",
+        id: "srv-pdf-1",
+        name: "spec.pdf",
+        mimeType: "application/pdf",
+        sizeBytes: 128,
+      },
+    ],
+    draftAttachments: [attachment],
+  });
+  harness.write.mockResolvedValue(undefined);
+  harness.start.mockReturnValueOnce(Effect.succeed({}));
+
+  await expect(enqueueNewChat(chat)).resolves.toEqual({ _tag: "Delivered" });
+  expect(harness.start).toHaveBeenCalledWith(
+    appAtomRegistry,
+    expect.objectContaining({
+      input: expect.objectContaining({
+        message: expect.objectContaining({
+          context: {
+            version: 1,
+            records: [
+              expect.objectContaining({
+                kind: "file",
+                attachmentId: "srv-pdf-1",
+              }),
+            ],
+          },
+        }),
+      }),
+    }),
+  );
 });

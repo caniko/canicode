@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 const WINDOWS_SHIM_EXTENSIONS: ReadonlySet<string> = new Set([".cmd", ".bat", ".ps1"]);
 
 /** Extensions the Claude Agent SDK runs directly via its selected JS interpreter (ignoring any shebang). */
-export const CLAUDE_SDK_SCRIPT_EXTENSIONS = [".js", ".mjs", ".tsx", ".ts", ".jsx"] as const;
+const CLAUDE_SDK_SCRIPT_EXTENSIONS = [".js", ".mjs", ".tsx", ".ts", ".jsx"] as const;
 
 export const isClaudeSdkScriptEntry = (filePath: string): boolean =>
   CLAUDE_SDK_SCRIPT_EXTENSIONS.some((ext) => filePath.endsWith(ext));

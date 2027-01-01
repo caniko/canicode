@@ -268,7 +268,7 @@ function slashItems(input: {
       ]
     : [];
   const skills = input.provider ? resolveProviderSkillsForCwd(input.provider, input.cwd) : [];
-  const visibleSkills = getProviderSkillsForSlashMenu(skills, true);
+  const visibleSkills = getProviderSkillsForSlashMenu(skills);
   const local = (command: "side" | "btw" | "clear" | "usage", description: string) => {
     if (command.includes(query)) {
       items.push({

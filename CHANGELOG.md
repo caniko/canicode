@@ -4,6 +4,8 @@
 
 ### Added
 
+- Preview a plan from an unsent draft or a proposed plan, check its dependencies and prepare it for execution.
+- Try the Rust builds with the `candidate-` Nix packages. The default CLI, server, desktop and Home Manager packages still use the bridge.
 - The upstream watcher still imports later scans when an archive is missing or invalid. Automatic integration waits for continuous run history and all missing scans. To restore a saved scan, use `--manifest FILE --recover RUN:ATTEMPT[:ARTIFACT]` with the exact key the watcher reports.
 - Publish web and desktop themes and set the environment default with Home Manager. The same module manages server preferences, client settings and keybindings.
 - Press **Ctrl+Shift+N** and choose **Thread type → Autopilot** to review unsettled threads. Autopilot can delegate individual reviews and suggests what to settle, continue, wait for or review manually. Configure its system prompt and both models in **Settings → Threads → Autopilot** or with Nix (`programs.canicode.autopilot` or `services.canicode.autopilot`: `systemPrompt`, `orchestratorModel` and `suborchestratorModel`). Each model takes an `instanceId` and a `model`. Workers follow the latest authorized request in each thread. Nothing starts or settles automatically.

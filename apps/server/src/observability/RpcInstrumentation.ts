@@ -17,6 +17,9 @@ const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.groupThreads]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.renameThreadGroup]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.ungroupThreadGroup]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: "orchestration",
@@ -148,6 +151,24 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverReportClientActivity]: "server",
   [WS_METHODS.clientSettingsSubscribe]: "server",
   [WS_METHODS.clientSettingsUpdate]: "server",
+  [WS_METHODS.composerDraftsSubscribe]: "orchestration",
+  [WS_METHODS.composerDraftsSync]: "orchestration",
+  [WS_METHODS.executionPlansContext]: "executionPlans",
+  [WS_METHODS.executionPlansList]: "executionPlans",
+  [WS_METHODS.executionPlansGet]: "executionPlans",
+  [WS_METHODS.executionPlansCheck]: "executionPlans",
+  [WS_METHODS.executionPlansPrepare]: "executionPlans",
+  [WS_METHODS.executionPlansDelete]: "executionPlans",
+  [WS_METHODS.executionPlansSetDefaults]: "executionPlans",
+  [WS_METHODS.executionPlansCommissioning]: "executionPlans",
+  [WS_METHODS.executionRunsStart]: "executionRuns",
+  [WS_METHODS.executionRunsGet]: "executionRuns",
+  [WS_METHODS.executionRunsList]: "executionRuns",
+  [WS_METHODS.executionRunsPause]: "executionRuns",
+  [WS_METHODS.executionRunsResume]: "executionRuns",
+  [WS_METHODS.executionRunsCancel]: "executionRuns",
+  [WS_METHODS.executionRunsRetryNode]: "executionRuns",
+  [WS_METHODS.executionRunsEvents]: "executionRuns",
   [WS_METHODS.webPushGetPublicKey]: "server",
   [WS_METHODS.webPushSubscribe]: "server",
   [WS_METHODS.webPushUnsubscribe]: "server",
@@ -355,7 +376,13 @@ export const rpcInstrumentationLayer = Layer.succeed(RpcInstrumentation)((effect
     withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
   );
 
-  if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
+  // Plan and run decoding failures can include the source or compiled JSON. Keep method metrics only.
+  const aggregate = RPC_AGGREGATES[method as WsRpcMethod];
+  if (
+    aggregate === "executionPlans" ||
+    aggregate === "executionRuns" ||
+    RPC_METHODS_WITH_TRACING_DISABLED.has(method)
+  ) {
     return measured.pipe(Effect.provideService(References.TracerEnabled, false));
   }
   // The ambient span is the socket's `GET /ws` request, open for the whole connection. Parenting
@@ -373,7 +400,7 @@ export const rpcInstrumentationLayer = Layer.succeed(RpcInstrumentation)((effect
           attributes: {
             ...DEFAULT_RPC_SPAN_ATTRIBUTES,
             "rpc.method": method,
-            "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
+            "rpc.aggregate": aggregate,
           },
         }),
       ),

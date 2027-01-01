@@ -18,6 +18,8 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  ThreadGroupId,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -1398,4 +1400,122 @@ it.effect("Force stop refuses once a newer run has started, before killing anyth
     expect(error.reason).toBe("superseded");
     expect(killed).toBe(false);
   }),
+);
+
+it.effect(
+  "groupThreads groups same-project threads, rejects cross-project threads, renames, and ungroups",
+  () =>
+    Effect.gen(function* () {
+      const projectA = ProjectId.make("project:a");
+      const projectB = ProjectId.make("project:b");
+      const threadA1 = ThreadId.make("thread:group:a1");
+      const threadA2 = ThreadId.make("thread:group:a2");
+      const threadB1 = ThreadId.make("thread:group:b1");
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [
+          threadA1,
+          {
+            id: threadA1,
+            projectId: projectA,
+            deletedAt: null,
+            group: null,
+          } as unknown as OrchestrationV2ThreadShell,
+        ],
+        [
+          threadA2,
+          {
+            id: threadA2,
+            projectId: projectA,
+            deletedAt: null,
+            group: null,
+          } as unknown as OrchestrationV2ThreadShell,
+        ],
+        [
+          threadB1,
+          {
+            id: threadB1,
+            projectId: projectB,
+            deletedAt: null,
+            group: null,
+          } as unknown as OrchestrationV2ThreadShell,
+        ],
+      ]);
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+            listThreadsByGroupId: (groupId) =>
+              Effect.succeed(
+                [...shells.values()]
+                  .filter((shell) => shell.group?.id === groupId)
+                  .map((shell) => ({
+                    id: shell.id,
+                    projectId: shell.projectId,
+                    group: shell.group!,
+                  })),
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                if (command.type === "thread.group.set") {
+                  const existing = shells.get(command.threadId);
+                  if (existing) {
+                    shells.set(command.threadId, { ...existing, group: command.group });
+                  }
+                }
+                return { sequence: 1, storedEvents: [] } as never;
+              }),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadManagementService.ThreadManagementService;
+        // Cross-project grouping is rejected.
+        const crossError = yield* Effect.flip(
+          service.groupThreads({ threadIds: [threadA1, threadB1] }),
+        );
+        expect(crossError.message).toContain("same project");
+
+        // Same-project grouping succeeds.
+        const grouped = yield* service.groupThreads({
+          threadIds: [threadA1, threadA2],
+          title: "Auth",
+        });
+        expect(grouped.group.title).toBe("Auth");
+        expect(shells.get(threadA1)?.group).toEqual(grouped.group);
+        expect(shells.get(threadA2)?.group).toEqual(grouped.group);
+
+        // Adding a thread from another project to that group is rejected.
+        const crossAddError = yield* Effect.flip(
+          service.groupThreads({ threadIds: [threadB1], groupId: grouped.group.id }),
+        );
+        expect(crossAddError.message).toContain("another project");
+
+        // Renaming updates every thread in the group.
+        const renamed = yield* service.renameThreadGroup({
+          groupId: grouped.group.id,
+          title: "Authentication",
+        });
+        expect(renamed.group.title).toBe("Authentication");
+        expect(shells.get(threadA1)?.group?.title).toBe("Authentication");
+        expect(shells.get(threadA2)?.group?.title).toBe("Authentication");
+
+        // Ungrouping clears every member.
+        const ungrouped = yield* service.ungroupThreadGroup({ groupId: grouped.group.id });
+        expect(ungrouped.threadIds).toEqual([threadA1, threadA2]);
+        expect(shells.get(threadA1)?.group).toBeNull();
+        expect(shells.get(threadA2)?.group).toBeNull();
+
+        // Renaming a missing/empty group fails.
+        const missingError = yield* Effect.flip(
+          service.renameThreadGroup({
+            groupId: ThreadGroupId.make("missing-group"),
+            title: "Nope",
+          }),
+        );
+        expect(missingError.message).toContain("not found");
+      }).pipe(Effect.provide(layerTest));
+    }),
 );

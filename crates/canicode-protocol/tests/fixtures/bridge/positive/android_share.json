@@ -1,0 +1,87 @@
+{
+  "policyDefaultDuration": {
+    "peerId": "phone-pixel-01",
+    "phoneAddress": "10.99.0.12",
+    "proxyAddress": "10.99.0.1",
+    "serverAddress": "10.99.0.2",
+    "origin": "https://phone.example.test",
+    "projectRoot": "/workspace/example/app",
+    "projectLabel": "Example Mobile",
+    "model": "Pixel 9"
+  },
+  "policyIpv6Ula": {
+    "peerId": "phone-pixel-02",
+    "phoneAddress": "fd42:1234::12",
+    "proxyAddress": "fd42:1234::1",
+    "serverAddress": "fd42:1234::2",
+    "origin": "https://[fd42:1234::1]:8443",
+    "projectRoot": "/workspace/example/app",
+    "projectLabel": "Example Mobile IPv6",
+    "model": "Pixel 9 Pro",
+    "sessionDurationSeconds": 3600
+  },
+  "advertisedStateReserved": {
+    "deviceId": "android-wg-01",
+    "policy": {
+      "origin": "https://phone.example.test",
+      "projectLabel": "Example Mobile",
+      "model": "Pixel 9",
+      "enabled": true,
+      "disabledReason": null,
+      "sessionDurationSeconds": 1800
+    },
+    "lifecycleState": "reserved",
+    "eligibilityBlockers": [],
+    "activeSessionExpiresAt": "2026-12-26T10:30:00Z",
+    "owner": {
+      "threadId": "thread-1",
+      "threadLabel": "QA run"
+    },
+    "reservation": {
+      "reservationId": "res:01",
+      "threadId": "thread-1",
+      "claimedAt": "2026-12-26T10:00:00Z",
+      "expiresAt": "2026-12-26T10:01:30Z",
+      "revokedAt": null
+    },
+    "queue": [
+      {
+        "threadId": "thread-1",
+        "threadLabel": "QA run",
+        "position": 1,
+        "requestedAt": "2026-12-26T09:59:00Z",
+        "claimExpiresAt": "2026-12-26T10:01:30Z"
+      },
+      {
+        "threadId": "thread-2",
+        "position": 2,
+        "requestedAt": "2026-12-26T09:59:30Z",
+        "claimExpiresAt": null
+      }
+    ],
+    "updatedAt": "2026-12-26T10:00:10Z"
+  },
+  "waitInput": {
+    "deviceId": "android-wg-01",
+    "reason": "Run smoke checks on physical Android device"
+  },
+  "waitResultReadyToClaim": {
+    "deviceId": "android-wg-01",
+    "status": "ready_to_claim",
+    "position": 1,
+    "queueLength": 2,
+    "lifecycleState": "reserved",
+    "claimExpiresAt": "2026-12-26T10:01:30Z",
+    "activeSessionExpiresAt": "2026-12-26T10:30:00Z"
+  },
+  "cancelWaitInput": {
+    "deviceId": "android-wg-01"
+  },
+  "cancelWaitResult": {
+    "deviceId": "android-wg-01",
+    "status": "cancelled",
+    "cancelled": true,
+    "queueLength": 1,
+    "lifecycleState": "reserved"
+  }
+}

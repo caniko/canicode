@@ -2,6 +2,7 @@ import {
   ClientSettingsSyncError,
   type ClientSettingsSyncSnapshot,
   type ClientSettingsSyncUpdateInput,
+  SyncedClientSettingsPatch,
   SyncedClientSettingsSchema,
   type SyncedClientSettings,
 } from "@t3tools/contracts";
@@ -111,9 +112,15 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const before = yield* current;
           if (input.onlyIfUnseeded === true && before.seeded) return before;
+          // Filter before publishing, not just when encoding the file. An obsolete
+          // patch must not claim the first seed on behalf of a stale client.
+          const entries = Object.entries(input.patch).filter(([key]) =>
+            Object.hasOwn(SyncedClientSettingsPatch.fields, key),
+          );
+          if (entries.length === 0) return before;
           const next = {
             // Later writes win per key they name.
-            settings: { ...before.settings, ...input.patch },
+            settings: { ...before.settings, ...Object.fromEntries(entries) },
             seeded: true,
           };
           yield* persist(next.settings);

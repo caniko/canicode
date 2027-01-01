@@ -414,7 +414,56 @@
     },
     onMenuAction: noSubscription,
     onSnapShotEvent: noSubscription,
-    onQuitShortcut: noSubscription,
+    onQuitShortcut(listener, getMode) {
+      let holdTimer;
+      let repeatWindow;
+      let pressed = false;
+      let mode;
+      function reset() {
+        clearTimeout(holdTimer);
+        clearTimeout(repeatWindow);
+        pressed = false;
+        if (mode) listener({ state: "up" });
+        mode = undefined;
+      }
+      function quit() {
+        reset();
+        void changeWindow("quit");
+      }
+      function onMessage({ data }) {
+        if (data?.channel !== state.quitChannel) return;
+        if (data.action === "cancel") return reset();
+        if (data.action === "up") {
+          pressed = false;
+          clearTimeout(holdTimer);
+          if (!repeatWindow) reset();
+          return;
+        }
+        if (data.action !== "down" || pressed) return;
+        const next = getMode();
+        if (!next) return reset();
+        if (next === "direct" || next === mode) return quit();
+        reset();
+        pressed = true;
+        mode = next;
+        listener({ state: "down", mode });
+        if (mode === "hold") {
+          holdTimer = setTimeout(() => {
+            if (getMode() === "hold") quit();
+            else reset();
+          }, 1200);
+        }
+        repeatWindow = setTimeout(() => {
+          if (!pressed || mode === "double-click") reset();
+          else repeatWindow = undefined;
+        }, 500);
+      }
+      window.addEventListener("message", onMessage);
+      return () => {
+        window.removeEventListener("message", onMessage);
+        reset();
+      };
+    },
     getWindowFullscreenState: () => fullscreen,
     onWindowFullscreenStateChange(listener) {
       fullscreenListeners.add(listener);

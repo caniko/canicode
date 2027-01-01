@@ -116,6 +116,7 @@ import {
   type ComposerImageAttachment,
   type DraftId,
   composerFileNeedsReattach,
+  composerImageNeedsReattach,
   composerDraftHasUserContent,
   composerTargetKey,
   readComposerDraftPrompt,
@@ -174,6 +175,7 @@ import {
   threadContextRecord,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
+import { PLAN_LIMITS } from "@t3tools/shared/executionPlan/grammar";
 import {
   shouldUseCompactComposerPrimaryActions,
   shouldUseCompactComposerFooter,
@@ -195,6 +197,7 @@ import {
   formatInlineContextReference,
   insertInlineContextReference,
   inlineContextReferenceReplacement,
+  stripInlineContextReferences,
 } from "~/lib/composerContextReferences";
 import {
   attachmentContextRecord,
@@ -264,11 +267,14 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import { BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
+import { BuildingIcon, PlayIcon, ReplyIcon, WorkflowIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
+import { stagePlanImport } from "../executionPlan/planImport";
+import { isComposerPlanFile, resolveComposerPlanSource } from "./planGraphImport";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { closeOpenPopups } from "../ui/open-popups";
 import { Spinner } from "../ui/spinner";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -1015,7 +1021,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : composerFiles.filter((file) => file.sizeBytes <= maxFileAttachmentBytes);
     const uploadableAttachments = [...composerImages, ...uploadableFiles];
     for (const attachment of uploadableAttachments) {
-      if (attachment.type === "file" && composerFileNeedsReattach(attachment)) {
+      if (
+        (attachment.type === "file" && composerFileNeedsReattach(attachment)) ||
+        (attachment.type === "image" && composerImageNeedsReattach(attachment))
+      ) {
         continue;
       }
       startAttachmentUpload({
@@ -1324,7 +1333,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedProvider,
     selectedProviderSkills,
     selectedProviderSlashCommands,
-    showSkillsInSlashMenu: settings.showSkillsInSlashMenu,
     workspaceSkillsScanning,
     questionAttachmentTarget,
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
@@ -1579,7 +1587,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const stored = getComposerDraft(attachmentDraftTarget)?.images.find(
       (image) => image.id === imageId,
     );
-    return stored ? { src: stored.previewUrl, file: stored.file } : null;
+    return stored && stored.file !== null ? { src: stored.previewUrl, file: stored.file } : null;
   };
   const saveComposerImageEditStable = useStableCallback(saveComposerImageEdit);
   const buildContextClipboardFragmentStable = useStableCallback(buildContextClipboardFragment);
@@ -2649,6 +2657,64 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   };
   const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);
+  const planPreviewLabel = gt`Preview multi-thread plan`;
+  const planPreviewDisabled =
+    routeKind !== "draft" ||
+    !activeProjectId ||
+    composerSendHeld ||
+    isSendBusy ||
+    voiceInputActive ||
+    (!composerFiles.some(isComposerPlanFile) && !stripInlineContextReferences(prompt).trim());
+  const planRead = useRef(0);
+  const canFinishPlanRead = useStableCallback(
+    (project: typeof activeProjectId) =>
+      !planPreviewDisabled && activeProjectId === project && !hiddenThread,
+  );
+  const openPlanGraph = async () => {
+    if (planPreviewDisabled || !activeProjectId) return;
+    const read = ++planRead.current;
+    const text = promptRef.current;
+    const attachments = composerFilesRef.current;
+    const result = await resolveComposerPlanSource({
+      text,
+      attachments,
+      maxUtf8Bytes: PLAN_LIMITS.maxBytes,
+    });
+    if (
+      read !== planRead.current ||
+      !composerMountedRef.current ||
+      attachmentTargetKeyRef.current !== attachmentTargetKey ||
+      promptRef.current !== text ||
+      composerFilesRef.current.some((file, i) => file.file !== attachments[i]?.file) ||
+      composerFilesRef.current.length !== attachments.length ||
+      !canFinishPlanRead(activeProjectId)
+    ) {
+      return;
+    }
+    if (!result.ok) {
+      toastManager.add({
+        type: "error",
+        title:
+          result.reason === "too_large"
+            ? gt`The plan exceeds 512 KiB. Shorten it and try again.`
+            : result.reason === "invalid_utf8"
+              ? gt`Could not read the file as UTF-8.`
+              : gt`This file is empty.`,
+      });
+      return;
+    }
+    const importToken = stagePlanImport({
+      environmentId,
+      projectId: activeProjectId,
+      source: result.source,
+      origin: "composer-draft",
+    });
+    void navigate({
+      to: "/execution-plans",
+      search: { env: environmentId, project: activeProjectId, importToken },
+    });
+  };
+  const openPlanGraphStable = useStableCallback(openPlanGraph);
   const submitCitationAndSend = () => {
     return submitComposer(
       undefined,
@@ -2917,7 +2983,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             : undefined
         }
         composerControlsCollapsed={composerControlsCollapsed}
-        effortDisplay={settings.effortDisplay}
         permissionsShownInStrip={props.permissionsShownInStrip}
         composerControlsHidden={composerMenusClosed}
         restingHiddenBlockCount={restingHiddenBlockCount}
@@ -4530,6 +4595,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       onCancelDownload={() => void speechInput.setup.cancelDownload()}
                       onStartRecording={() => void speechInput.setup.startRecording()}
                     />
+                    {routeKind === "draft" ? (
+                      <SharedTooltipTrigger
+                        render={
+                          <span
+                            className="inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            role="group"
+                            aria-label={planPreviewLabel}
+                            tabIndex={planPreviewDisabled ? 0 : undefined}
+                          />
+                        }
+                        label={planPreviewLabel}
+                      >
+                        <button
+                          type="button"
+                          className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-input bg-popover text-foreground shadow-xs transition-colors duration-150 hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-64 sm:h-8 sm:w-8 [&_svg]:pointer-events-none"
+                          onPointerDown={
+                            isMobileViewport ? (event) => event.preventDefault() : undefined
+                          }
+                          onClick={openPlanGraphStable}
+                          disabled={planPreviewDisabled}
+                          aria-label={planPreviewLabel}
+                        >
+                          <WorkflowIcon className="size-4" aria-hidden="true" />
+                        </button>
+                      </SharedTooltipTrigger>
+                    ) : null}
                   </ComposerFooterPrimaryActions>
                 </div>
               </div>

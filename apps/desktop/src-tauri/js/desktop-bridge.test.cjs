@@ -5,6 +5,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const source = readFileSync(resolve(__dirname, "desktop-bridge.js"), "utf8");
+const shortcutSource = readFileSync(resolve(__dirname, "quit-shortcut.js"), "utf8");
 const contract = readFileSync(
   resolve(__dirname, "../../../../packages/contracts/src/ipc.ts"),
   "utf8",
@@ -45,7 +46,11 @@ function preload(overrides = {}, sessionEntries = {}) {
   const listeners = new Map();
   const storage = new Map(Object.entries(sessionEntries));
   let callbackId = 0;
+  const events = new Map();
   const window = {
+    addEventListener: (name, callback) => events.set(name, callback),
+    removeEventListener: (name) => events.delete(name),
+    postMessage: (data) => events.get("message")?.({ data }),
     sessionStorage: {
       getItem: (key) => (storage.has(key) ? storage.get(key) : null),
       setItem: (key, value) => {
@@ -84,6 +89,7 @@ function preload(overrides = {}, sessionEntries = {}) {
   const bootstrap = {
     branding: { baseName: "Canicode" },
     platform: "linux",
+    quitChannel: "test-quit-channel",
     relayTelemetry: false,
     locale: "en-GB",
     preferredLanguages: ["en-GB"],
@@ -95,11 +101,45 @@ function preload(overrides = {}, sessionEntries = {}) {
     zoom: 1,
     ...overrides,
   };
-  vm.runInNewContext(source, { window, __CANICODE_BOOTSTRAP__: bootstrap });
+  vm.runInNewContext(source, {
+    window,
+    __CANICODE_BOOTSTRAP__: bootstrap,
+    setTimeout,
+    clearTimeout,
+  });
+  const keysFor = (context) => {
+    const handlers = new Map();
+    const frame = { ...context, addEventListener: (type, f) => handlers.set(type, f) };
+    frame.top ??= frame;
+    vm.runInNewContext(shortcutSource, {
+      window: frame,
+      __CANICODE_QUIT__: { channel: bootstrap.quitChannel, mac: bootstrap.platform === "darwin" },
+    });
+    return (type, options = {}) => {
+      let consumed = false;
+      handlers.get(type)?.({
+        key: "q",
+        ctrlKey: true,
+        isTrusted: true,
+        preventDefault() {
+          consumed = true;
+        },
+        stopImmediatePropagation() {},
+        ...options,
+      });
+      return consumed;
+    };
+  };
   return {
     bridge: window.desktopBridge,
     calls,
     storage,
+    windowActions: () =>
+      calls.filter(({ method }) => method === "window_action").map(({ args }) => args.action),
+    key: keysFor({ postMessage: window.postMessage }),
+    frameKey: () => keysFor({ top: window }),
+    playerKey: () => keysFor({ opener: window }),
+    postMessage: window.postMessage,
     emit(event, payload) {
       for (const [id, name] of listeners) if (name === event) callbacks.get(id)?.({ payload });
     },
@@ -182,4 +222,139 @@ test("web link readiness waits for subscription and unsubscribe is immediate and
   await bridge.webLinks.setReady(false);
   assert.equal(listenerCount("canicode:web-link"), 0);
   assert.equal(calls.filter((call) => call.method === "plugin:event|unlisten").length, 1);
+});
+
+test("Ctrl+Q waits for a full hold and cancels on release, blur or unsubscribe", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { bridge, windowActions, key } = preload();
+  const hints = [];
+  const stop = bridge.onQuitShortcut(
+    (hint) => hints.push(hint.mode ?? hint.state),
+    () => "hold",
+  );
+  key("keydown");
+  key("keydown", { repeat: true });
+  t.mock.timers.tick(1199);
+  key("keyup");
+  t.mock.timers.tick(1);
+  key("keydown");
+  key("blur");
+  t.mock.timers.tick(1200);
+  assert.deepEqual(hints, ["hold", "up", "hold", "up"]);
+  assert.deepEqual(windowActions(), []);
+  key("keydown");
+  t.mock.timers.tick(1200);
+  assert.deepEqual(windowActions(), ["quit"]);
+  key("keyup");
+  key("keydown");
+  stop();
+  key("keydown");
+  t.mock.timers.tick(1200);
+  assert.deepEqual(windowActions(), ["quit"]);
+});
+
+test("Cmd+Q requires two distinct presses inside 500ms and respects live mode changes", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { bridge, windowActions, key } = preload({ platform: "darwin" });
+  let mode = "double-click";
+  const cmd = { metaKey: true, ctrlKey: false };
+  const hints = [];
+  const stop = bridge.onQuitShortcut(
+    (hint) => hints.push(hint.mode ?? hint.state),
+    () => mode,
+  );
+  key("keydown");
+  key("keyup");
+  key("keydown", { ...cmd, isTrusted: false });
+  key("keydown", { ...cmd, shiftKey: true });
+  key("keyup", cmd);
+  key("keydown", cmd);
+  key("keydown", { ...cmd, repeat: true });
+  key("keyup", cmd);
+  t.mock.timers.tick(501);
+  key("keydown", cmd);
+  key("keyup", cmd);
+  assert.deepEqual(hints, ["double-click", "up", "double-click"]);
+  assert.deepEqual(windowActions(), []);
+  t.mock.timers.tick(499);
+  key("keydown", cmd);
+  assert.deepEqual(windowActions(), ["quit"]);
+  key("keyup", cmd);
+  mode = "hold";
+  key("keydown", cmd);
+  key("keyup", cmd);
+  key("keydown", cmd);
+  assert.deepEqual(windowActions(), ["quit", "quit"]);
+  key("keyup", cmd);
+  mode = "direct";
+  key("keydown", cmd);
+  assert.deepEqual(windowActions(), ["quit", "quit", "quit"]);
+  stop();
+});
+
+test("quit ignores captured, interrupted and unrelated keys until a fresh press", () => {
+  const { bridge, key, windowActions, postMessage } = preload();
+  const stop = bridge.onQuitShortcut(
+    () => assert.fail("direct mode has no hint"),
+    () => "direct",
+  );
+  postMessage({ channel: "unrelated", action: "down" });
+  assert.equal(key("keydown", { target: { closest: () => ({}) } }), false);
+  key("keyup");
+  key("keydown", { shiftKey: true });
+  key("keyup", { key: "Shift" });
+  key("keydown", { repeat: false });
+  key("keyup");
+  key("keydown", { key: "a", code: "KeyQ" });
+  assert.deepEqual(windowActions(), []);
+  key("keydown", { key: "й", code: "KeyQ" });
+  key("keyup", { key: "й", code: "KeyQ" });
+  key("keydown");
+  assert.deepEqual(windowActions(), ["quit", "quit"]);
+  stop();
+});
+
+test("a pending read or a preference change cannot turn a hold into an unintended quit", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { bridge, key, windowActions } = preload();
+  let mode = null;
+  const hints = [];
+  const stop = bridge.onQuitShortcut(
+    (hint) => hints.push(hint.mode ?? hint.state),
+    () => mode,
+  );
+  key("keydown");
+  mode = "hold";
+  t.mock.timers.tick(1200);
+  key("keyup");
+  assert.deepEqual(hints, []);
+  key("keydown");
+  mode = "double-click";
+  t.mock.timers.tick(1200);
+  assert.deepEqual(hints, ["hold", "up"]);
+  assert.deepEqual(windowActions(), []);
+  stop();
+});
+
+test("the player and an embedded preview use the main window's confirmation mode", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { bridge, frameKey, playerKey, windowActions } = preload({ platform: "darwin" });
+  const cmd = { metaKey: true, ctrlKey: false };
+  const hints = [];
+  const stop = bridge.onQuitShortcut(
+    (hint) => hints.push(hint.mode ?? hint.state),
+    () => "double-click",
+  );
+  const frame = frameKey();
+  frame("keydown", cmd);
+  frame("keyup", cmd);
+  frame("blur");
+  const player = playerKey();
+  player("keydown", cmd);
+  player("keyup", cmd);
+  assert.deepEqual(windowActions(), []);
+  player("keydown", cmd);
+  assert.deepEqual(hints, ["double-click", "up", "double-click", "up"]);
+  assert.deepEqual(windowActions(), ["quit"]);
+  stop();
 });

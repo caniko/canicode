@@ -1673,34 +1673,35 @@ export function resolvePullRequestReferenceHost(
   return host === null ? reference : { ...reference, host };
 }
 
-/**
- * The provider that serves a reference and its page there. A reference naming another host than
- * the project's (a TanStack Source PR in a GitHub checkout) belongs to that host, not the project.
- */
+/** A saved reference can name another forge, even one that's no longer supported. */
 export function pullRequestReferenceHostTarget(
   reference: PullRequestRef,
   identity: RepositoryIdentity | null | undefined,
 ): { readonly provider: SourceControlProviderKind | undefined; readonly url: string | null } {
-  // Only another forge's own public host is foreign: a self-hosted project host has no public
-  // definition, and stays the project's.
-  const definition =
-    reference.host === undefined
-      ? undefined
-      : sourceControlClients.findByPublicHost(reference.host);
-  if (reference.host === undefined || !definition || definition.kind === identity?.provider) {
-    return {
-      provider: identity?.provider,
-      url: projectChangeRequestUrl(identity, reference.repository, reference.number),
-    };
+  const host = reference.host?.toLowerCase();
+  const foreign =
+    host !== undefined &&
+    (!identity?.provider ||
+      sourceControlClients.changeRequestHost(identity, identity.provider) !== host);
+  if (foreign) {
+    const definition = sourceControlClients.findByPublicHost(host);
+    if (definition) {
+      return {
+        provider: definition.kind,
+        url: definition.changeRequestUrl({
+          host,
+          repository: reference.repository,
+          number: reference.number,
+        }),
+      };
+    }
   }
-  return {
-    provider: definition.kind,
-    url: definition.changeRequestUrl({
-      host: reference.host,
-      repository: reference.repository,
-      number: reference.number,
-    }),
-  };
+  const url = projectChangeRequestUrl(identity, reference.repository, reference.number);
+  // The key may omit the HTTP port of a self-hosted forge. Trust only a matching web authority.
+  if (foreign && (!url || new URL(url).host !== host)) {
+    return { provider: undefined, url: null };
+  }
+  return { provider: identity?.provider, url };
 }
 
 interface PullRequestDetailSnapshotRef {

@@ -1,0 +1,3807 @@
+{
+  "sourceRevision": "24e77473ecf41bc1f7142529c7911c1c1aae1d76",
+  "sources": {
+    "packages/client-runtime/src/state/providerInstanceDisplay.ts": "54ef1a76cf419c96efaa456003677c85835d859915d629eadc3aa17ee544bf56",
+    "packages/client-runtime/src/state/models.ts": "d83e6539f7b5f09a34ab2b224d58d6f1d3f92611620f52fe0cfbaca67a061f28",
+    "packages/contracts/src/model.ts": "754f9f6611fadefcd72ccc1211102379a878026643092abca27e5f90fee00cf9",
+    "packages/contracts/src/providerInstance.ts": "ade67de404651ff6c5373ba1b0359f598c06d49f5e4de2aa77ebf396ab91233a",
+    "apps/web/src/providerInstances.ts": "52f34496c50b94919252cf9c4ee57c3fa042c6fb871bc3e7d17d0b4f45e7a3f9",
+    "packages/contracts/src/server.ts": "9230a643e5913f28022689201ea4825c6fbcb0ee3252e31d546af1fae9232e4b",
+    "packages/client-runtime/src/state/threadSort.ts": "52a7ff2bc25fad376b67dc84bdda5bc01536230aa58eef5f264f202550c2b805",
+    "apps/web/src/timestampFormat.ts": "fce7b51aff43c82eaec465064466c97d220626362b4603b7cf91d75b1c511e66",
+    "apps/web/src/components/sidebar/SidebarThreadRow.tsx": "5c9ac0509457488a23949754f0a7617189525dc20246a1691aa5a49dedc8c14f"
+  },
+  "adapter": "Contract string brands are identity functions; original display, metadata, badge, history and machine functions execute unchanged",
+  "initials": [
+    {
+      "input": "Codex",
+      "expected": "CO"
+    },
+    {
+      "input": "Codex (hub)",
+      "expected": "CH"
+    },
+    {
+      "input": "Theo's Codex",
+      "expected": "TC"
+    },
+    {
+      "input": "Codex 'hub'",
+      "expected": "CH"
+    },
+    {
+      "input": "Codex ’hub’",
+      "expected": "CH"
+    },
+    {
+      "input": "'",
+      "expected": ""
+    },
+    {
+      "input": "’",
+      "expected": ""
+    },
+    {
+      "input": "'',",
+      "expected": ""
+    },
+    {
+      "input": "( )",
+      "expected": ""
+    },
+    {
+      "input": "",
+      "expected": ""
+    },
+    {
+      "input": "A",
+      "expected": "A"
+    },
+    {
+      "input": "ß",
+      "expected": "SS"
+    },
+    {
+      "input": "ßeta test",
+      "expected": "SST"
+    },
+    {
+      "input": "🙂🙂🙂",
+      "expected": "🙂🙂"
+    },
+    {
+      "input": "日本語",
+      "expected": "日本"
+    },
+    {
+      "input": "日本 語",
+      "expected": "日語"
+    },
+    {
+      "input": "Ｃｏｄｅｘ hub",
+      "expected": "ＣH"
+    },
+    {
+      "input": "foo_bar",
+      "expected": "FB"
+    },
+    {
+      "input": "foo/bar",
+      "expected": "FB"
+    },
+    {
+      "input": "foo—bar",
+      "expected": "FB"
+    },
+    {
+      "input": "foo…bar",
+      "expected": "FB"
+    },
+    {
+      "input": "ab",
+      "expected": "A"
+    },
+    {
+      "input": "a﻿b",
+      "expected": "AB"
+    },
+    {
+      "input": "a　b",
+      "expected": "AB"
+    },
+    {
+      "input": "a b",
+      "expected": "AB"
+    },
+    {
+      "input": "a b",
+      "expected": "AB"
+    },
+    {
+      "input": "'foo' 'bar'",
+      "expected": "FB"
+    },
+    {
+      "input": "‘foo’ ‘bar’",
+      "expected": "FB"
+    },
+    {
+      "input": "_a_",
+      "expected": "A"
+    },
+    {
+      "input": "İstanbul Server",
+      "expected": "İS"
+    },
+    {
+      "input": "i̇ server",
+      "expected": "IS"
+    },
+    {
+      "input": "🤖 Codex",
+      "expected": "🤖C"
+    }
+  ],
+  "names": [
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex"
+      },
+      "expected": "Codex"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex",
+        "displayName": ""
+      },
+      "expected": "Codex"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex",
+        "displayName": "  "
+      },
+      "expected": "Codex"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex",
+        "displayName": "Codex"
+      },
+      "expected": "Codex"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex",
+        "displayName": "Claude"
+      },
+      "expected": "Claude"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex",
+        "displayName": "東京 用"
+      },
+      "expected": "東京 用"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex",
+        "displayName": "﻿custom﻿"
+      },
+      "expected": "custom"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "codex_conao3"
+      },
+      "expected": "Codex Conao3"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "東京_worker"
+      },
+      "expected": "東京 Worker"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "aBCd--test"
+      },
+      "expected": "A BCd Test"
+    },
+    {
+      "input": {
+        "driver": "codex",
+        "instanceId": "﻿name﻿"
+      },
+      "expected": "Name"
+    },
+    {
+      "input": {
+        "driver": "claudeAgent",
+        "instanceId": "claudeAgent_conao3"
+      },
+      "expected": "Claude Agent Conao3"
+    },
+    {
+      "input": {
+        "driver": "claudeAgent",
+        "instanceId": "claudeAgent_conao3",
+        "displayName": ""
+      },
+      "expected": "Claude Agent Conao3"
+    },
+    {
+      "input": {
+        "driver": "claudeAgent",
+        "instanceId": "claudeAgent_conao3",
+        "displayName": "  "
+      },
+      "expected": "Claude Agent Conao3"
+    },
+    {
+      "input": {
+        "driver": "claudeAgent",
+        "instanceId": "claudeAgent_conao3",
+        "displayName": "Codex"
+      },
+      "expected": "Codex"
+    },
+    {
+      "input": {
+        "driver": "opencode",
+        "instanceId": "opencode"
+      },
+      "expected": "OpenCode"
+    },
+    {
+      "input": {
+        "driver": "opencode",
+        "instanceId": "opencode_conao3"
+      },
+      "expected": "Opencode Conao3"
+    },
+    {
+      "input": {
+        "driver": "acpRegistry",
+        "instanceId": "acpRegistry"
+      },
+      "expected": "ACP Registry"
+    },
+    {
+      "input": {
+        "driver": "acpRegistry",
+        "instanceId": "acpRegistry_conao3"
+      },
+      "expected": "Acp Registry Conao3"
+    },
+    {
+      "input": {
+        "driver": "antigravity",
+        "instanceId": "antigravity"
+      },
+      "expected": "Antigravity"
+    },
+    {
+      "input": {
+        "driver": "antigravity",
+        "instanceId": "antigravity_conao3"
+      },
+      "expected": "Antigravity Conao3"
+    },
+    {
+      "input": {
+        "driver": "cursor",
+        "instanceId": "cursor"
+      },
+      "expected": "Cursor"
+    },
+    {
+      "input": {
+        "driver": "cursor",
+        "instanceId": "cursor_conao3"
+      },
+      "expected": "Cursor Conao3"
+    },
+    {
+      "input": {
+        "driver": "grok",
+        "instanceId": "grok"
+      },
+      "expected": "Grok"
+    },
+    {
+      "input": {
+        "driver": "grok",
+        "instanceId": "grok_conao3"
+      },
+      "expected": "Grok Conao3"
+    },
+    {
+      "input": {
+        "driver": "fx",
+        "instanceId": "fx"
+      },
+      "expected": "fx"
+    },
+    {
+      "input": {
+        "driver": "fx",
+        "instanceId": "fx_conao3"
+      },
+      "expected": "Fx Conao3"
+    },
+    {
+      "input": {
+        "driver": "kiro",
+        "instanceId": "kiro"
+      },
+      "expected": "Kiro"
+    },
+    {
+      "input": {
+        "driver": "kiro",
+        "instanceId": "kiro_conao3"
+      },
+      "expected": "Kiro Conao3"
+    },
+    {
+      "input": {
+        "driver": "muse",
+        "instanceId": "muse"
+      },
+      "expected": "Muse Code"
+    },
+    {
+      "input": {
+        "driver": "muse",
+        "instanceId": "muse_conao3"
+      },
+      "expected": "Muse Conao3"
+    },
+    {
+      "input": {
+        "driver": "pi",
+        "instanceId": "pi"
+      },
+      "expected": "Pi"
+    },
+    {
+      "input": {
+        "driver": "pi",
+        "instanceId": "pi_conao3"
+      },
+      "expected": "Pi Conao3"
+    },
+    {
+      "input": {
+        "driver": "openaiCompatible",
+        "instanceId": "openaiCompatible"
+      },
+      "expected": "Openai Compatible"
+    },
+    {
+      "input": {
+        "driver": "openaiCompatible",
+        "instanceId": "openaiCompatible_conao3"
+      },
+      "expected": "Openai Compatible Conao3"
+    },
+    {
+      "input": {
+        "driver": "customDriver",
+        "instanceId": "customDriver"
+      },
+      "expected": "Custom Driver"
+    },
+    {
+      "input": {
+        "driver": "customDriver",
+        "instanceId": "customDriver_conao3"
+      },
+      "expected": "Custom Driver Conao3"
+    }
+  ],
+  "accents": [
+    {
+      "input": "",
+      "expected": null
+    },
+    {
+      "input": " ",
+      "expected": null
+    },
+    {
+      "input": "#000000",
+      "expected": "#000000"
+    },
+    {
+      "input": "#ffffff",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#Aa00Ff",
+      "expected": "#Aa00Ff"
+    },
+    {
+      "input": "﻿#123456﻿",
+      "expected": "#123456"
+    },
+    {
+      "input": "#123",
+      "expected": null
+    },
+    {
+      "input": "#1234567",
+      "expected": null
+    },
+    {
+      "input": "#12zz34",
+      "expected": null
+    },
+    {
+      "input": "red",
+      "expected": null
+    },
+    {
+      "input": "#日本語",
+      "expected": null
+    },
+    {
+      "input": "#123456",
+      "expected": null
+    }
+  ],
+  "contrast": [
+    {
+      "input": "#000000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#0000ff",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#004000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#0040c0",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#008000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#008040",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#008080",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#0080c0",
+      "expected": "#000000"
+    },
+    {
+      "input": "#0080ff",
+      "expected": "#000000"
+    },
+    {
+      "input": "#00c000",
+      "expected": "#000000"
+    },
+    {
+      "input": "#00ff00",
+      "expected": "#000000"
+    },
+    {
+      "input": "#400000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#4000ff",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#408000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#408040",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#408080",
+      "expected": "#000000"
+    },
+    {
+      "input": "#800000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#8000ff",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#808000",
+      "expected": "#000000"
+    },
+    {
+      "input": "#c00000",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#c000c0",
+      "expected": "#ffffff"
+    },
+    {
+      "input": "#c000ff",
+      "expected": "#000000"
+    },
+    {
+      "input": "#c040c0",
+      "expected": "#000000"
+    },
+    {
+      "input": "#ff0000",
+      "expected": "#000000"
+    }
+  ],
+  "stacks": [
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": []
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ]
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ]
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ]
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ]
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ]
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "expected": [
+        "c",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ]
+      },
+      "expected": [
+        "b",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": []
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ]
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ]
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ]
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ]
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ]
+      },
+      "expected": [
+        "a",
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ]
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ]
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [],
+        "runtime": null
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "c",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "b",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [],
+        "runtime": null
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "a",
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ],
+        "runtime": null
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "c",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "c",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "a"
+        }
+      },
+      "expected": [
+        "b",
+        "d",
+        "a"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "a"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "b",
+          "a"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "a",
+          "b"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "a",
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    },
+    {
+      "input": {
+        "modelSelection": {
+          "instanceId": "b"
+        },
+        "providerInstanceHistory": [
+          "a",
+          "b",
+          "a",
+          "c",
+          "b",
+          "d"
+        ],
+        "runtime": {
+          "providerInstanceId": "b"
+        }
+      },
+      "expected": [
+        "c",
+        "d",
+        "b"
+      ]
+    }
+  ],
+  "catalogs": [
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "#445566"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": false,
+          "accent": "#445566",
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "invalid"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "#445566"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": false,
+          "accent": "#445566",
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "invalid"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "#445566"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": true,
+          "accent": "#445566",
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "invalid"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": false,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": false,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "#445566"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": true,
+          "accent": "#445566",
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "accentColor": "invalid"
+          },
+          {
+            "instanceId": "codex_second",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "codex",
+          "driver": "codex",
+          "name": "Codex",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        },
+        {
+          "instance_id": "codex_second",
+          "driver": "codex",
+          "name": "Codex Second",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "codex",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          },
+          {
+            "instanceId": "b",
+            "driver": "claudeAgent",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          },
+          {
+            "instanceId": "c",
+            "driver": "opencode",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "codex",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "claudeAgent",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "c",
+          "driver": "opencode",
+          "name": "C",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": "https://example.invalid/override.svg",
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "agentId": "same",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": "https://example.invalid/override.svg",
+          "badge": true
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "agentId": "other",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "other",
+          "registry_icon": "https://example.invalid/override.svg",
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "source": "local",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "source": "local",
+                "agentId": "same",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "source": "local",
+                "agentId": "other",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": null,
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "source": "registry",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": null,
+          "registry_icon": "https://example.invalid/override.svg",
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "source": "registry",
+                "agentId": "same",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": "https://example.invalid/override.svg",
+          "badge": true
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": true
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [
+          {
+            "instanceId": "a",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": [],
+            "iconUrl": "https://example.invalid/a.svg"
+          },
+          {
+            "instanceId": "b",
+            "driver": "acpRegistry",
+            "enabled": true,
+            "installed": true,
+            "status": "ready",
+            "models": []
+          }
+        ],
+        "settings": {
+          "providerInstances": {
+            "a": {
+              "config": {
+                "source": "registry",
+                "agentId": "other",
+                "registryIconUrl": "  https://example.invalid/override.svg  "
+              }
+            },
+            "b": {
+              "config": {
+                "agentId": "same"
+              }
+            }
+          }
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": [
+        {
+          "instance_id": "a",
+          "driver": "acpRegistry",
+          "name": "A",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "other",
+          "registry_icon": "https://example.invalid/override.svg",
+          "badge": false
+        },
+        {
+          "instance_id": "b",
+          "driver": "acpRegistry",
+          "name": "B",
+          "enabled": true,
+          "accent": null,
+          "registry_agent": "same",
+          "registry_icon": null,
+          "badge": false
+        }
+      ]
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "server"
+          }
+        }
+      },
+      "machine": "server",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "server"
+          }
+        }
+      },
+      "machine": "server",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "server"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "server"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "cloud"
+          }
+        }
+      },
+      "machine": "cloud",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "cloud"
+          }
+        }
+      },
+      "machine": "cloud",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "cloud"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "cloud"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "linux"
+          }
+        }
+      },
+      "machine": "linux",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "linux"
+          }
+        }
+      },
+      "machine": "linux",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "linux"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "linux"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "desktop"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "laptop"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "laptop"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "laptop"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "laptop"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-mini"
+          }
+        }
+      },
+      "machine": "mac-mini",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-mini"
+          }
+        }
+      },
+      "machine": "mac-mini",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-mini"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-mini"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {}
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-studio"
+          }
+        }
+      },
+      "machine": "mac-studio",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": null
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-studio"
+          }
+        }
+      },
+      "machine": "mac-studio",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "desktop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-studio"
+          }
+        }
+      },
+      "machine": "desktop",
+      "entries": []
+    },
+    {
+      "input": {
+        "providers": [],
+        "settings": {
+          "providerInstances": {},
+          "environmentIcon": "laptop"
+        },
+        "environment": {
+          "platform": {
+            "machine": "mac-studio"
+          }
+        }
+      },
+      "machine": "laptop",
+      "entries": []
+    }
+  ],
+  "times": [
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-17T12:01:00.000Z",
+      "expected": "now"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-17T12:00:00.000Z",
+      "expected": "now"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-17T11:59:00.001Z",
+      "expected": "now"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-17T11:59:00.000Z",
+      "expected": "1m"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-17T11:00:00.001Z",
+      "expected": "59m"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-17T11:00:00.000Z",
+      "expected": "1h"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-16T12:00:00.001Z",
+      "expected": "23h"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-16T12:00:00.000Z",
+      "expected": "1d"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2026-11-15T12:00:00.000Z",
+      "expected": "2d"
+    },
+    {
+      "now": 1794916800000,
+      "timestamp": "2025-11-17T12:00:00.000Z",
+      "expected": "365d"
+    }
+  ],
+  "activity": [
+    {
+      "input": {},
+      "expected": null
+    },
+    {
+      "input": {
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T02:00:00Z"
+    },
+    {
+      "input": {
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "invalid"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T02:00:00Z"
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "2026-11-17T03:00:00Z"
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T02:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "invalid"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T02:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z"
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "invalid",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z"
+      },
+      "expected": "2026-11-17T00:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T02:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": "2026-11-17T00:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "invalid"
+      },
+      "expected": "2026-11-17T00:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T02:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "invalid",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": "2026-11-17T00:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z"
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T02:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "requestedAt": "2026-11-17T01:00:00Z",
+          "startedAt": "2026-11-17T04:00:00Z",
+          "completedAt": "2026-11-17T05:00:00Z"
+        }
+      },
+      "expected": "2026-11-17T05:00:00Z"
+    },
+    {
+      "input": {
+        "updatedAt": "2026-11-17T00:00:00Z",
+        "latestUserMessageAt": "2026-11-17T03:00:00Z",
+        "latestRun": {
+          "completedAt": "invalid"
+        }
+      },
+      "expected": "2026-11-17T03:00:00Z"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 
+import { getClientSettings, isClientSettingsHydrated } from "../hooks/useSettings";
 import { isMacPlatform } from "../lib/utils";
 
 const HOLD_HINT_LINGER_MS = 1200;
@@ -23,25 +24,28 @@ function subscribeQuitHint(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) {
     stopBridge =
-      window.desktopBridge?.onQuitShortcut((hint) => {
-        window.clearTimeout(hideTimer);
-        if (hint.state === "down") {
-          pressedMode = hint.mode;
-          setVisibleMode(hint.mode);
-          return;
-        }
-        if (pressedMode === "double-click") {
-          setVisibleMode(null);
-          return;
-        }
-        hideTimer = window.setTimeout(() => setVisibleMode(null), HOLD_HINT_LINGER_MS);
-      }) ?? null;
+      window.desktopBridge?.onQuitShortcut(
+        (hint) => {
+          window.clearTimeout(hideTimer);
+          if (hint.state === "down") {
+            pressedMode = hint.mode;
+            setVisibleMode(hint.mode);
+            return;
+          }
+          if (pressedMode === "double-click") {
+            setVisibleMode(null);
+            return;
+          }
+          hideTimer = window.setTimeout(() => setVisibleMode(null), HOLD_HINT_LINGER_MS);
+        },
+        () => (isClientSettingsHydrated() ? getClientSettings().confirmQuit : null),
+      ) ?? null;
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size > 0) return;
-    window.clearTimeout(hideTimer);
     stopBridge?.();
+    window.clearTimeout(hideTimer);
     stopBridge = null;
     visibleMode = null;
   };

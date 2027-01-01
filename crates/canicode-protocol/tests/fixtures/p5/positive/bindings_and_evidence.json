@@ -1,0 +1,168 @@
+{
+  "outcomes": [
+    "denied_preflight",
+    "startup_failed",
+    "execution_failed",
+    "cancelled",
+    "unverified_complete",
+    "verified_complete"
+  ],
+  "bindings": [
+    {
+      "version": 1,
+      "kind": "interactive"
+    },
+    {
+      "version": 1,
+      "kind": "scoped_write",
+      "checkout": "/workspace/example/repo",
+      "identity": "0123456789abcdef0123456789abcdef01234567",
+      "paths": [
+        "crates/canicode-protocol/src/lib.rs",
+        "crates/canicode-protocol/tests/p5.rs"
+      ]
+    },
+    {
+      "version": 1,
+      "kind": "checkout_read_only",
+      "checkout": "/workspace/state/worktrees/ro-1",
+      "identity": "0123456789abcdef0123456789abcdef01234567"
+    },
+    {
+      "version": 1,
+      "kind": "supplied_only",
+      "profile": "supplied_only.v1",
+      "packetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+  ],
+  "runNodeScopeIds": [
+    {
+      "runId": "run-1",
+      "planThreadId": "T1",
+      "encoded": "[\"run-1\",\"T1\"]"
+    },
+    {
+      "runId": "run:with/delims,\"quotes\"",
+      "planThreadId": "FINAL",
+      "encoded": "[\"run:with/delims,\\\"quotes\\\"\",\"FINAL\"]"
+    }
+  ],
+  "invocationThreadScope": {
+    "invocationId": "inv-thread-001",
+    "version": 1,
+    "environmentId": "env-1",
+    "projectId": "proj-1",
+    "scopeKind": "thread",
+    "scopeId": "thread-parent-1",
+    "requestId": "req-001",
+    "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "requestedTarget": {
+      "version": 1,
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "effort": "xhigh"
+    },
+    "createdAt": "2026-12-26T10:00:00Z"
+  },
+  "invocationRunNodeScope": {
+    "invocationId": "inv-node-001",
+    "version": 1,
+    "environmentId": "env-1",
+    "projectId": "proj-1",
+    "scopeKind": "run_node",
+    "scopeId": "[\"run-1\",\"T1\"]",
+    "requestId": "req-node-001",
+    "requestHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "requestedTarget": {
+      "version": 1,
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "effort": "xhigh"
+    },
+    "createdAt": "2026-12-26T10:00:00Z"
+  },
+  "evidenceRecords": [
+    {
+      "invocationId": "inv-node-001",
+      "attempt": 1,
+      "version": 1,
+      "runId": "run-1",
+      "planThreadId": "T1",
+      "childThreadId": "thread-child-1",
+      "binding": {
+        "version": 1,
+        "kind": "scoped_write",
+        "checkout": "/workspace/example/repo",
+        "identity": "0123456789abcdef0123456789abcdef01234567",
+        "paths": [
+          "crates/canicode-protocol/src/lib.rs"
+        ]
+      },
+      "boundTarget": {
+        "version": 1,
+        "providerInstanceId": "ohmypi",
+        "model": "openai-codex/gpt-6.3-astra",
+        "effort": "xhigh"
+      },
+      "observedTarget": null,
+      "packetSha256": null,
+      "state": "running",
+      "outcome": null,
+      "reason": null,
+      "createdAt": "2026-12-26T10:00:00Z",
+      "updatedAt": "2026-12-26T10:00:05Z",
+      "completedAt": null
+    },
+    {
+      "invocationId": "inv-thread-001",
+      "attempt": 1,
+      "version": 1,
+      "runId": null,
+      "planThreadId": null,
+      "childThreadId": "thread-child-2",
+      "binding": {
+        "version": 1,
+        "kind": "supplied_only",
+        "profile": "supplied_only.v1",
+        "packetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "boundTarget": {
+        "version": 1,
+        "providerInstanceId": "ohmypi",
+        "model": "openai-codex/gpt-6.3-astra",
+        "effort": "xhigh"
+      },
+      "observedTarget": {
+        "version": 1,
+        "providerInstanceId": "ohmypi",
+        "model": "openai-codex/gpt-6.3-astra",
+        "effort": "xhigh"
+      },
+      "packetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "state": "terminal",
+      "outcome": "verified_complete",
+      "reason": null,
+      "createdAt": "2026-12-26T10:00:00Z",
+      "updatedAt": "2026-12-26T10:01:00Z",
+      "completedAt": "2026-12-26T10:01:00Z"
+    },
+    {
+      "invocationId": "inv-thread-002",
+      "attempt": 1,
+      "version": 1,
+      "runId": null,
+      "planThreadId": null,
+      "childThreadId": null,
+      "binding": null,
+      "boundTarget": null,
+      "observedTarget": null,
+      "packetSha256": null,
+      "state": "terminal",
+      "outcome": "denied_preflight",
+      "reason": "Target effort not granted by active policy pack.",
+      "createdAt": "2026-12-26T10:02:00Z",
+      "updatedAt": "2026-12-26T10:02:00Z",
+      "completedAt": "2026-12-26T10:02:00Z"
+    }
+  ]
+}

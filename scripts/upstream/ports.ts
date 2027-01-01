@@ -520,9 +520,9 @@ export const guardrails = Effect.fn("Port.guardrails")(function* (head: string) 
   const matrix = yield* git("show", `${head}:.github/workflows/nix-builds.yaml`);
   const checks = yield* git("show", `${head}:nix/checks.nix`);
   yield* ensure(
-    sha256(job) === "edea6e07a1439c40719f8188621fab9333492b51639712288bb53d8e82a93704" &&
-      sha256(matrix) === "595dbd9d9e6765760836a4506e76386e2269be0af577cf6bdee7b59dfe1ec582" &&
-      sha256(checks) === "8d74688dec433ae64319feb2e54ecbd97e59fea8e0a82781babfbe1227fa5a42",
+    sha256(job) === "aa80f1ba721700b497db5bf9777d278d48ee018dffe1a23142dbfbd152680201" &&
+      sha256(matrix) === "6af545db60336d0c59ae01c56554692099786c73b427aacd23b71def9530e6af" &&
+      sha256(checks) === "fe7d5f34afbff27aedc7fb93de0b7aa91af76e79b6b812bdae3da8ee8dde7564",
     "hosted nix flake check guardrails changed; requalify before merging",
   );
 });

@@ -10,16 +10,18 @@ import {
   type ProviderInstanceMutation,
   type ProviderInstanceId,
   ServerSettings,
-  type ServerSettingsPatch,
+  ServerSettingsPatch,
   type ClientSettingsSyncSnapshot,
   type SyncedClientSettingsPatch,
   sessionGrantsScope,
 } from "@t3tools/contracts";
 import {
-  type ClientSettingsPatch,
+  ClientSettingsPatch,
+  ClientSettingsSchema,
   type ClientSettings,
   DEFAULT_CLIENT_SETTINGS,
   type EnvironmentIdentificationMode,
+  SyncedClientSettingsSchema,
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
@@ -47,6 +49,7 @@ import {
   resolveModelPreferences,
 } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
+import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -149,6 +152,41 @@ export function subscribeClientSettingsHydration(listener: () => void): () => vo
   };
 }
 
+const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
+const decodeClientPatch = Schema.decodeUnknownSync(ClientSettingsPatch);
+
+function decodeStoredClientSettings(
+  raw: Record<string, unknown>,
+  current?: ClientSettings,
+): ClientSettings {
+  // Only migrate at startup. Older tabs can omit both fields; don't undo a local choice or reset.
+  if (current) {
+    return decodeClientSettings({
+      threadDetailsItems: current.threadDetailsItems,
+      voiceMicrophones: current.voiceMicrophones,
+      ...raw,
+    });
+  }
+
+  // Check presence before decoding: even an empty map or order is an explicit reset.
+  const { threadDetailsUsageEnabled, voiceMicrophone } = raw;
+  let settings = raw;
+  if (!Object.hasOwn(raw, "threadDetailsItems") && typeof threadDetailsUsageEnabled === "boolean") {
+    settings = { ...settings, threadDetailsItems: { usage: threadDetailsUsageEnabled } };
+  }
+  if (
+    !Object.hasOwn(raw, "voiceMicrophones") &&
+    typeof voiceMicrophone === "string" &&
+    voiceMicrophone !== ""
+  ) {
+    settings = {
+      ...settings,
+      voiceMicrophones: [{ kind: "device", deviceId: voiceMicrophone, label: "" }],
+    };
+  }
+  return decodeClientSettings(settings);
+}
+
 async function hydrateClientSettings(): Promise<void> {
   if (clientSettingsHydrationStatus === "ready") {
     return;
@@ -170,7 +208,7 @@ async function hydrateClientSettings(): Promise<void> {
         return;
       }
       if (persistedSettings) {
-        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+        replaceClientSettingsSnapshot(decodeStoredClientSettings(persistedSettings));
       }
       unsubscribeOtherTabClientSettings ??= subscribeBrowserClientSettingsWrites(
         refreshClientSettingsFromOtherTab,
@@ -203,8 +241,20 @@ function refreshClientSettingsFromOtherTab(): void {
   void enqueueClientSettingsPersistence(async () => {
     const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
     if (persistedSettings) {
-      replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+      const refreshed = decodeStoredClientSettings(persistedSettings, getClientSettingsSnapshot());
+      replaceClientSettingsSnapshot(refreshed);
       applyServerClientSettings();
+      // A server update already queued a cache write if it replaced this snapshot.
+      if (getClientSettingsSnapshot() !== refreshed) return;
+      // Repair a stale tab's overwrite before the next startup can migrate it again.
+      if (
+        (!Object.hasOwn(persistedSettings, "threadDetailsItems") &&
+          Object.hasOwn(persistedSettings, "threadDetailsUsageEnabled")) ||
+        (!Object.hasOwn(persistedSettings, "voiceMicrophones") &&
+          Object.hasOwn(persistedSettings, "voiceMicrophone"))
+      ) {
+        await defaultClientSettingsPersistence(refreshed);
+      }
     }
   }).catch((error) => {
     console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} refresh failed`, {
@@ -227,9 +277,12 @@ function enqueueClientSettingsPersistence<A>(work: () => Promise<A>): Promise<A>
 }
 
 export function persistClientSettingsPatch(
-  patch: ClientSettingsPatch,
+  input: ClientSettingsPatch,
   persist: (settings: ClientSettings) => Promise<void> = defaultClientSettingsPersistence,
 ): Promise<void> {
+  const patch = decodeClientPatch(input);
+  if (Object.keys(patch).length === 0) return Promise.resolve();
+
   // Patches queued before hydration must publish before newer optimistic patches.
   const deferPatch =
     clientSettingsHydrationStatus !== "ready" || deferredClientSettingsPatchCount > 0;
@@ -278,7 +331,7 @@ export async function persistClientSettingsUpdate(
     }
     for (;;) {
       const current = getClientSettingsSnapshot();
-      const next = update(current);
+      const next = decodeClientSettings(update(current));
       await persist(next);
       if (getClientSettingsSnapshot() === current) {
         replaceClientSettingsSnapshot(next);
@@ -335,12 +388,14 @@ async function pushSyncedClientSettingsWrite(
   }
 }
 
+const syncedClientSettingKeys = Struct.keys(SyncedClientSettingsSchema.fields);
+
 function applyServerClientSettings(): void {
   if (clientSettingsHydrationStatus !== "ready" || serverClientSettings === null) return;
   const { environmentId, snapshot } = serverClientSettings;
   const step = reconcileClientSettings({
     local: clientSettingsSnapshot,
-    server: snapshot,
+    server: { ...snapshot, settings: Struct.pick(snapshot.settings, syncedClientSettingKeys) },
     pending: pendingSyncedWrites.snapshot(),
   });
   if (step.kind === "seed") {
@@ -401,18 +456,19 @@ export function startClientSettingsSync(): () => void {
   return unsubscribe;
 }
 
-const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
+const clientSettingKeys = Struct.keys(ClientSettingsSchema.fields);
+const serverSettingKeys = Struct.keys(ServerSettings.fields);
 
-function splitPatch(patch: UnifiedSettingsPatch): {
+export function splitPatch(patch: UnifiedSettingsPatch): {
   serverPatch: ServerSettingsPatch;
   clientPatch: ClientSettingsPatch;
 } {
   const serverPatch: Record<string, unknown> = {};
   const clientPatch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
-    if (SERVER_SETTINGS_KEYS.has(key)) {
+    if (Object.hasOwn(ServerSettingsPatch.fields, key)) {
       serverPatch[key] = value;
-    } else {
+    } else if (Object.hasOwn(ClientSettingsPatch.fields, key)) {
       clientPatch[key] = value;
     }
   }
@@ -471,10 +527,10 @@ export function mergeEnvironmentSettings(
   serverSettings: ServerSettings,
   clientSettings: ClientSettings,
 ): UnifiedSettings {
-  // Older untyped adapters can return retired client keys; server values must win.
+  // Project only known fields from each side; the server owns read-only compatibility values.
   return {
-    ...clientSettings,
-    ...serverSettings,
+    ...Struct.pick(clientSettings, clientSettingKeys),
+    ...Struct.pick(serverSettings, serverSettingKeys),
     ...resolveModelPreferences(serverSettings, clientSettings),
   };
 }

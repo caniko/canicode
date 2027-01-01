@@ -8,12 +8,11 @@ import {
 
 describe("thread details items", () => {
   it.each([
-    { legacy: true, items: { usage: false }, usage: false, context: true },
-    { legacy: false, items: { usage: true, retired: false }, usage: true, context: false },
-  ])("resolves Usage and Context from overrides and the retired Labs flag: %o", (row) => {
+    { items: { usage: false, context: true }, usage: false, context: true },
+    { items: { usage: true, retired: false }, usage: true, context: false },
+  ])("resolves Usage and Context independently after preference migration: %o", (row) => {
     const visibility = resolveThreadDetailsVisibility({
       threadDetailsItems: row.items,
-      threadDetailsUsageEnabled: row.legacy,
     });
     expect(visibility.usage).toBe(row.usage);
     expect(visibility.context).toBe(row.context);

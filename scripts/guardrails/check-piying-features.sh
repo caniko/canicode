@@ -32,7 +32,7 @@ import tomllib
 root = Path(sys.argv[1]).resolve(strict=True)
 if not root.is_dir():
     sys.exit(f"piying-features: not a directory: {root}")
-targets = {"canicode-native", "canicode-desktop"}
+targets = {"canicode-native", "canicode-desktop", "canicode-gpui"}
 banned = {"libp2p-mdns", "hickory-proto", "libp2p-kad", "kademlia", "remote-quic", "remote-registry"}
 failed = False
 native = False

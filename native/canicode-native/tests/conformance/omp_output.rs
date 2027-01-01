@@ -119,17 +119,19 @@ pub async fn evidence(scenario: &str) -> TestResult<AssertionReceipt> {
             Ok(receipt(!report.passed() && !report.stdout.complete && error == Some(std::io::ErrorKind::NotFound), format!("{} {error:?}", report.summary())))
         }
         "h5_04" => {
-            let node = executable("node")?;
-            std::fs::write(dir.path().join("checks.test.cjs"), r#"
-                const test = require('node:test');
-                for (const id of ['a','b']) test(id, () => {
-                    console.log('output'.repeat(5000));
-                    throw Error('failed check ' + id);
-                });
-            "#)?;
-            command.executable = &node;
+            let python = executable("python3")?;
+            command.executable = &python;
             command.id = "full";
-            command.argv = &["--test", "--test-reporter=tap", "checks.test.cjs"];
+            command.argv = &["-I", "-c", r#"
+import unittest
+class Checks(unittest.TestCase):
+    def test_full(self):
+        for check in ('a', 'b'):
+            with self.subTest(check=check):
+                print('output' * 5000)
+                self.fail('failed check ' + check)
+unittest.main()
+"#];
             let report = sink.run(&command).await?;
             let status = command.outcome(std::slice::from_ref(&report))?;
             let summary = report.summary();

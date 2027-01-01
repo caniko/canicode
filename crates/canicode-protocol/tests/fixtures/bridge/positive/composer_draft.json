@@ -1,0 +1,104 @@
+{
+  "activeNewDraftWithExplicitNulls": {
+    "draftKey": "new:draft-1",
+    "kind": "new",
+    "environmentId": "env-a",
+    "threadId": "thread-a",
+    "updatedAtMs": 1000,
+    "originClientId": "client-a",
+    "deletedAtMs": null,
+    "deletedReason": null,
+    "payload": {
+      "kind": "new",
+      "newTarget": {
+        "draftId": "draft-1",
+        "threadId": "thread-a",
+        "environmentId": "env-a",
+        "projectId": "proj-a",
+        "createdAt": "2026-12-19T00:00:00.000Z",
+        "envMode": "local",
+        "branch": "main",
+        "worktreePath": null,
+        "startFromOrigin": false,
+        "loadBalancedEnvironmentId": null
+      },
+      "prompt": "Refactor auth",
+      "attachments": [],
+      "context": {
+        "version": 1,
+        "records": [
+          {
+            "version": 1,
+            "contextId": "ctx-1",
+            "label": "Mention",
+            "kind": "mention",
+            "path": "src/lib.rs"
+          },
+          {
+            "version": 1,
+            "contextId": "ctx-future",
+            "label": "Future widget",
+            "kind": "future-widget",
+            "payload": {
+              "v": 2
+            }
+          },
+          {
+            "version": 1,
+            "contextId": "ctx-bad-terminal",
+            "label": "Bad line range",
+            "kind": "terminal",
+            "terminalId": "term-1",
+            "terminalLabel": "bash",
+            "lineStart": 10,
+            "lineEnd": 5,
+            "text": "dropped"
+          }
+        ]
+      },
+      "modelSelection": null,
+      "runtimeMode": "full-access",
+      "futurePayloadField": "round-trip-me"
+    },
+    "futureRecordField": 123
+  },
+  "activeThreadDraftOmittedOptionalNullables": {
+    "draftKey": "thread:env-a:thread-a",
+    "kind": "thread",
+    "environmentId": "env-a",
+    "threadId": "thread-a",
+    "updatedAtMs": 2000,
+    "originClientId": "client-b",
+    "deletedAtMs": null,
+    "deletedReason": null,
+    "payload": {
+      "kind": "thread",
+      "threadTarget": {
+        "environmentId": "env-a",
+        "threadId": "thread-a"
+      },
+      "prompt": "Follow-up prompt",
+      "attachments": []
+    }
+  },
+  "tombstoneExecuted": {
+    "draftKey": "new:draft-1",
+    "kind": "new",
+    "environmentId": "env-a",
+    "threadId": "thread-a",
+    "updatedAtMs": 1000,
+    "originClientId": "client-a",
+    "deletedAtMs": 1000,
+    "deletedReason": "executed",
+    "promotedTo": {
+      "environmentId": "env-a",
+      "threadId": "thread-a"
+    },
+    "payload": null
+  },
+  "syncError": {
+    "_tag": "ComposerDraftSyncError",
+    "operation": "payload-too-large",
+    "detail": "Draft exceeds 256 KiB"
+  }
+}

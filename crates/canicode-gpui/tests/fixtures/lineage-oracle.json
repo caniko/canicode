@@ -1,0 +1,1757 @@
+{
+  "sourceRevision": "24e77473ecf41bc1f7142529c7911c1c1aae1d76",
+  "sourceSha256": "72c42ffb7968301e6008fb46c0c664bc097a2c55e4f4e304ae285e37af580874",
+  "contractsSourceSha256": "d1bf8bd08680c1f23f83168441b02b4d8395e660ba552d93c08961fe54fc1970",
+  "displaySourceSha256": "df137588ca47cdfd00542fb1e6a4e28d2c6c00596f17f818663e9d3cb2dee227",
+  "runtimeSourceSha256": "bfb1be74fe44f50951f28a046600a20a16ea895cc11fbfd3317b49d47cecdd74",
+  "dateAdapter": "Schema DateTimeUtc shells decoded to Date for isDateTime/toEpochMillis only",
+  "cases": [
+    {
+      "name": "empty",
+      "threads": [],
+      "projection": null,
+      "current": "current",
+      "expected": []
+    },
+    {
+      "name": "parent from projection missing in shell",
+      "threads": [],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "missing",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "missing",
+          "sourceThreadId": "missing",
+          "targetThreadId": "current",
+          "kind": "fork",
+          "edgeStatus": null,
+          "status": null,
+          "parent": true,
+          "title": "missing",
+          "missing": true,
+          "sideChat": false,
+          "createdAt": null
+        }
+      ]
+    },
+    {
+      "name": "first shell is authoritative",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "live",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "stale",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "elsewhere",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "fork",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": false,
+          "title": "live",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "forked run overrides lineage parent",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": {
+            "type": "run",
+            "threadId": "right"
+          },
+          "lineage": {
+            "parentThreadId": "wrong",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "right",
+          "title": "Conversation right",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "wrong",
+          "title": "Conversation wrong",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": {
+            "type": "run",
+            "threadId": "right"
+          },
+          "lineage": {
+            "parentThreadId": "wrong",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "right",
+          "sourceThreadId": "right",
+          "targetThreadId": "current",
+          "kind": "fork",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": true,
+          "title": "Conversation right",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "deduplicate related id across edge kinds",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "running"
+          }
+        ],
+        "contextTransfers": [
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "child",
+            "status": "consumed"
+          }
+        ]
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "fork",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "transfer ordering and self transfer",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "older",
+          "title": "Conversation older",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2020-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "newer",
+          "title": "Conversation newer",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "unknown",
+          "title": "Conversation unknown",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": null
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [],
+        "contextTransfers": [
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "unknown",
+            "status": "resolved_portable"
+          },
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "older",
+            "status": "resolved_portable"
+          },
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "current",
+            "status": "resolved_portable"
+          },
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "newer",
+            "status": "resolved_portable"
+          },
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "older",
+            "status": "resolved_portable"
+          }
+        ]
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "newer",
+          "sourceThreadId": "current",
+          "targetThreadId": "newer",
+          "kind": "transfer",
+          "edgeStatus": "resolved_portable",
+          "status": "resolved_portable",
+          "parent": false,
+          "title": "Conversation newer",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "threadId": "older",
+          "sourceThreadId": "current",
+          "targetThreadId": "older",
+          "kind": "transfer",
+          "edgeStatus": "resolved_portable",
+          "status": "resolved_portable",
+          "parent": false,
+          "title": "Conversation older",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2020-01-01T00:00:00.000Z"
+        },
+        {
+          "threadId": "unknown",
+          "sourceThreadId": "current",
+          "targetThreadId": "unknown",
+          "kind": "transfer",
+          "edgeStatus": "resolved_portable",
+          "status": "resolved_portable",
+          "parent": false,
+          "title": "Conversation unknown",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": null
+        }
+      ]
+    },
+    {
+      "name": "parent pinned before newest child",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "parent",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "parent",
+          "title": "Conversation parent",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "1960-01-01T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "parent",
+            "relationshipToParent": "fork",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "parent",
+          "sourceThreadId": "parent",
+          "targetThreadId": "current",
+          "kind": "fork",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": true,
+          "title": "Conversation parent",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "1960-01-01T00:00:00.000Z"
+        },
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "fork",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "side chats and missing unrelated edges",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "side",
+          "title": "Conversation side",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "fork",
+            "sideChat": true
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "unrelated",
+          "title": "Conversation unrelated",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "elsewhere",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "side",
+          "sourceThreadId": "current",
+          "targetThreadId": "side",
+          "kind": "fork",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": false,
+          "title": "Conversation side",
+          "missing": false,
+          "sideChat": true,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent pending/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "pending"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "pending",
+          "status": "pending",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "active child overrides pending/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": "waiting",
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "pending"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "waiting",
+          "status": "waiting",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent running/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "running"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "running",
+          "status": "running",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent waiting/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "waiting"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "waiting",
+          "status": "waiting",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent completed/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "completed"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "completed",
+          "status": "completed",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent completed/null/run",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": "run",
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "completed"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": null,
+          "status": null,
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent completed/completed/run",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": "completed",
+          "activityRunStatus": null,
+          "latestRunId": "run",
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "completed"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "completed",
+          "status": "completed",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent completed/failed/run",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": "failed",
+          "activityRunStatus": null,
+          "latestRunId": "run",
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "completed"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "failed",
+          "status": "failed",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent completed/running/run",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": "running",
+          "activityRunStatus": null,
+          "latestRunId": "run",
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "completed"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "running",
+          "status": "running",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent failed/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "failed"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "failed",
+          "status": "failed",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent rolled_back/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "rolled_back"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "interrupted",
+          "status": "interrupted",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent idle/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": "idle"
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": "idle",
+          "status": "idle",
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "subagent null/null/null",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        {
+          "id": "child",
+          "title": "Conversation child",
+          "status": null,
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": "current",
+            "relationshipToParent": "subagent",
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": "child",
+            "status": null
+          }
+        ],
+        "contextTransfers": []
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "child",
+          "sourceThreadId": "current",
+          "targetThreadId": "child",
+          "kind": "subagent",
+          "edgeStatus": null,
+          "status": null,
+          "parent": false,
+          "title": "Conversation child",
+          "missing": false,
+          "sideChat": false,
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "name": "omitted subagents and duplicate transfers",
+      "threads": [
+        {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        }
+      ],
+      "projection": {
+        "thread": {
+          "id": "current",
+          "title": "Conversation current",
+          "status": "idle",
+          "activityRunStatus": null,
+          "latestRunId": null,
+          "forkedFrom": null,
+          "lineage": {
+            "parentThreadId": null,
+            "relationshipToParent": null,
+            "sideChat": false
+          },
+          "createdAt": "2026-11-17T00:00:00.000Z"
+        },
+        "subagents": [
+          {
+            "childThreadId": null,
+            "status": "running"
+          },
+          {
+            "childThreadId": "missing",
+            "status": "rolled_back"
+          }
+        ],
+        "contextTransfers": [
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "transfer",
+            "status": "pending"
+          },
+          {
+            "sourceThreadId": "current",
+            "targetThreadId": "transfer",
+            "status": "consumed"
+          }
+        ]
+      },
+      "current": "current",
+      "expected": [
+        {
+          "threadId": "missing",
+          "sourceThreadId": "current",
+          "targetThreadId": "missing",
+          "kind": "subagent",
+          "edgeStatus": "interrupted",
+          "status": "interrupted",
+          "parent": false,
+          "title": "missing",
+          "missing": true,
+          "sideChat": false,
+          "createdAt": null
+        },
+        {
+          "threadId": "transfer",
+          "sourceThreadId": "current",
+          "targetThreadId": "transfer",
+          "kind": "transfer",
+          "edgeStatus": "consumed",
+          "status": "consumed",
+          "parent": false,
+          "title": "transfer",
+          "missing": true,
+          "sideChat": false,
+          "createdAt": null
+        }
+      ]
+    }
+  ],
+  "titleCases": [
+    {
+      "input": "Subagent: /root/foo_bar",
+      "expected": "Foo Bar"
+    },
+    {
+      "input": "Subagent: Subagent: /root/foo",
+      "expected": "Subagent: /root/foo"
+    },
+    {
+      "input": "/root/a//b",
+      "expected": "/root/a//b"
+    },
+    {
+      "input": "/root/a/",
+      "expected": "A"
+    },
+    {
+      "input": "/root//",
+      "expected": "/root//"
+    },
+    {
+      "input": "/root/",
+      "expected": "/root/"
+    },
+    {
+      "input": "/root/a//",
+      "expected": "/root/a//"
+    },
+    {
+      "input": "SUBAGENT:﻿/root/foo　bar",
+      "expected": "Foo Bar"
+    },
+    {
+      "input": "Subagent:日本語",
+      "expected": "日本語"
+    },
+    {
+      "input": "/",
+      "expected": "/"
+    },
+    {
+      "input": "/root/ßeta_test",
+      "expected": "SSeta Test"
+    },
+    {
+      "input": "/root/İstanbul",
+      "expected": "İstanbul"
+    },
+    {
+      "input": "/ROOT/x",
+      "expected": "/ROOT/x"
+    },
+    {
+      "input": "/root/a_b/c_d",
+      "expected": "C D"
+    },
+    {
+      "input": "/root/___",
+      "expected": "/root/___"
+    },
+    {
+      "input": "Subagent: ",
+      "expected": ""
+    },
+    {
+      "input": "subagent:",
+      "expected": ""
+    },
+    {
+      "input": "subagent::x",
+      "expected": ":x"
+    },
+    {
+      "input": "Subagent:/root/a",
+      "expected": "/root/a"
+    },
+    {
+      "input": "/root/ab",
+      "expected": "Ab"
+    },
+    {
+      "input": "普通の見出し",
+      "expected": "普通の見出し"
+    }
+  ],
+  "promptCases": [
+    {
+      "input": "short",
+      "expected": "short"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..."
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🙂🙂🙂🙂🙂",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..."
+    },
+    {
+      "input": "日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語",
+      "expected": "日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本語日本..."
+    },
+    {
+      "input": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂",
+      "expected": "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂..."
+    }
+  ]
+}

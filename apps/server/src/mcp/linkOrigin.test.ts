@@ -127,7 +127,10 @@ const layerTools = Layer.mergeAll(
   Layer.provide(layerLaunches),
   Layer.provide(NodeCrypto.layer),
   Layer.provide(
-    Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed([]),
+      refreshWorkspaceSnapshot: () => Effect.succeed([]),
+    }),
   ),
   Layer.provide(
     Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
@@ -179,6 +182,7 @@ const layerTools = Layer.mergeAll(
           updatedAt: "2026-10-18T00:00:00.000Z",
           deletedAt: null,
         }),
+      workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
     }),
   ),
   Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),

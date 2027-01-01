@@ -1,0 +1,100 @@
+{
+  "preflightShared": {
+    "mode": "preflight",
+    "target": {
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "effort": "high",
+      "projectId": "proj-1"
+    },
+    "isolation": "shared",
+    "writeScope": {
+      "isolation": "shared_workspace",
+      "paths": [
+        "crates/canicode-protocol/src/lib.rs"
+      ]
+    }
+  },
+  "preflightWorktree": {
+    "mode": "preflight",
+    "target": {
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "options": [
+        {
+          "id": "thinking",
+          "value": "xhigh"
+        }
+      ]
+    },
+    "isolation": "worktree",
+    "writeScope": {
+      "isolation": "worktree",
+      "paths": [
+        "crates/canicode-protocol/src/p5/mod.rs"
+      ]
+    }
+  },
+  "preflightExistingWorktree": {
+    "mode": "preflight",
+    "target": {
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "effort": "xhigh"
+    },
+    "isolation": "existing_worktree",
+    "writeScope": {
+      "isolation": "read_only",
+      "paths": []
+    },
+    "worktreePath": "/workspace/state/worktrees/wt-01"
+  },
+  "preflightSuppliedOnly": {
+    "mode": "preflight",
+    "target": {
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "effort": "xhigh"
+    },
+    "isolation": "supplied_only",
+    "writeScope": {
+      "isolation": "read_only",
+      "paths": []
+    }
+  },
+  "suppliedOnlyExplicitEffort": {
+    "isolation": "supplied_only",
+    "writeScope": {
+      "isolation": "read_only",
+      "paths": []
+    },
+    "target": {
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "effort": "xhigh"
+    },
+    "task": "Review the supplied patch:\ndiff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n   context line",
+    "clientRequestId": "supplied-only-req-001",
+    "role": "reviewer",
+    "grantRef": "grant-effort-xhigh-001"
+  },
+  "suppliedOnlyOptionsEffortWithWait": {
+    "isolation": "supplied_only",
+    "writeScope": {
+      "isolation": "read_only",
+      "paths": []
+    },
+    "target": {
+      "providerInstanceId": "ohmypi",
+      "model": "openai-codex/gpt-6.3-astra",
+      "options": {
+        "thinking": "xhigh",
+        "strict": true
+      }
+    },
+    "task": "One read-only pass on supplied diff.",
+    "clientRequestId": "supplied-only-req-002",
+    "mode": "wait",
+    "timeoutMs": 30000
+  }
+}
