@@ -36,7 +36,8 @@ impl Pty{
     async fn attach(mut self,a:App)->Result<(),String>{
         let vt=LazyGhosttyVt::load_and_spawn(88,24).await?;
         let mut sequence=None;
-        let request=json!({"threadId":&*a.thread.peek(),"terminalId":"default","cwd":a.workspace()["workspaceRoot"],"worktreePath":a.current()["worktreePath"],"cols":88,"rows":24,"resume":true});
+        let thread=a.current();
+        let request=json!({"threadId":&*a.thread.peek(),"terminalId":"default","cwd":a.cwd(&thread),"worktreePath":thread["worktreePath"],"cols":88,"rows":24,"resume":true});
         let mut stream=a.client().subscribe("terminal.attach",request);
         while let Some(v)=stream.next().await{
             let event=v?;

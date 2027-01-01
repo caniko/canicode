@@ -37,6 +37,10 @@ impl App {
     pub fn tr(self,key:Msg)->&'static str{key.text(*self.locale.read())}
     pub fn current(self)->Value{self.threads.read().iter().find(|t|t["id"]==*self.thread.read()).cloned().unwrap_or_default()}
     pub fn workspace(self)->Value{self.projects.read().iter().find(|p|p["id"]==*self.project.read()).cloned().unwrap_or_default()}
+    pub(crate) fn cwd(self,thread:&Value)->String{
+        thread["worktreePath"].as_str().filter(|path|!path.trim().is_empty())
+            .map(str::to_owned).unwrap_or_else(||text(&self.workspace(),"workspaceRoot").to_owned())
+    }
     pub fn key(self)->drafts::Target {
         let id=self.thread.peek();
         if id.is_empty(){drafts::Target::Project(self.project.peek().clone())}

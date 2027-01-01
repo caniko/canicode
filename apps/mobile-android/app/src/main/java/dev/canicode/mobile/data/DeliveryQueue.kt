@@ -91,6 +91,12 @@ internal class DeliveryQueue(
                         val existing = att.optString("uploadedAttachmentId").takeIf {
                             it.isNotBlank() && !att.isNull("uploadedAttachmentId") && att.optString("uploadEnvironmentId") == env
                         }
+                        // Older drafts classified every image/* stream as an image upload.
+                        if (existing == null && att.getString("type") == "image") {
+                            val mime = uploadMimeType(att.getString("mimeType"))
+                            att.put("mimeType", mime)
+                            if (!isUploadImage(mime, att.getLong("sizeBytes"))) att.put("type", "file")
+                        }
                         val ref = JSONObject().put("type", att.getString("type")).put("name", att.getString("name"))
                             .put("mimeType", att.getString("mimeType")).put("sizeBytes", att.getLong("sizeBytes"))
                         val id = existing ?: upload(ref, files.getValue(att.getString("fileUri"))).also {

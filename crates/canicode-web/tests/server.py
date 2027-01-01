@@ -1880,7 +1880,7 @@ class FixtureState:
                 )
                 return
             if tag == "orchestration.getThreadProjection":
-                self.send_exit_success(conn, request_id, thread_snapshot_payload(THREAD_ID))
+                self.send_exit_success(conn, request_id, thread_snapshot_payload(payload["threadId"])["projection"])
                 return
 
             # --- terminal ---

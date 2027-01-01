@@ -16,6 +16,15 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
+internal fun uploadMimeType(raw: String): String =
+    raw.substringBefore(';').trim().lowercase().ifEmpty { "application/octet-stream" }
+
+internal fun isUploadImage(mimeType: String, sizeBytes: Long): Boolean =
+    sizeBytes in 1..(10L * 1024 * 1024) && when (mimeType) {
+        "image/gif", "image/jpeg", "image/png", "image/webp" -> true
+        else -> false
+    }
+
 data class CapturedIncomingShare(
     val shareId: String,
     val text: String,
@@ -72,14 +81,14 @@ object IncomingShareHandler {
                 warnings.add("Skipped non-content shared URI.")
                 continue
             }
-            val mimeType = contentResolver.getType(uri) ?: intent.type ?: "application/octet-stream"
+            val mimeType = uploadMimeType(contentResolver.getType(uri) ?: intent.type.orEmpty())
             val displayName = sanitizeFileName(queryDisplayName(contentResolver, uri) ?: "shared-$index")
             val storedName = "${UUID.randomUUID()}-$displayName"
             val destFile = File(attachmentsDir, storedName)
             val copiedBytes = copyStreamBounded(contentResolver, uri, destFile)
-            if (copiedBytes == null) {
+            if (copiedBytes == null || copiedBytes == 0L) {
                 destFile.delete()
-                warnings.add("Skipped $displayName (unreadable or larger than 50 MiB).")
+                warnings.add("Skipped $displayName (empty, unreadable or larger than 50 MiB).")
                 continue
             }
             val sha256 = PathSecurity.sha256Hex(destFile)
@@ -91,7 +100,7 @@ object IncomingShareHandler {
             )
             savedAttachments.add(storedRecord)
             val fileUri = Uri.fromFile(destFile).toString()
-            val isImage = mimeType.startsWith("image/")
+            val isImage = isUploadImage(mimeType, copiedBytes)
             val itemJson = JSONObject()
                 .put("id", UUID.randomUUID().toString())
                 .put("type", if (isImage) "image" else "file")

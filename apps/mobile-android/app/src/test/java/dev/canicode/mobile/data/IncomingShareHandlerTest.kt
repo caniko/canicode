@@ -1,11 +1,13 @@
 package dev.canicode.mobile.data
 
 import android.content.Intent
+import android.net.Uri
 import dev.canicode.mobile.migration.ExpoMigrationCoordinator
 import dev.canicode.mobile.migration.ExpoKeyStoreLookup
 import dev.canicode.mobile.migration.ExpoSecureStoreReader
 import dev.canicode.mobile.migration.InMemorySecretBox
 import dev.canicode.mobile.migration.MigrationStore
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.file.Files
@@ -21,8 +24,7 @@ import java.nio.file.Files
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class IncomingShareHandlerTest {
-    @Test
-    fun capturesActionSendTextAndSanitizesUnsafeFilenames() {
+    private fun withRepository(test: (AppRepository) -> Unit) {
         val app = RuntimeEnvironment.getApplication()
         val root = Files.createTempDirectory("canicode-share-").toFile()
         val filesDir = File(root, "files").apply { mkdirs() }
@@ -40,8 +42,17 @@ class IncomingShareHandlerTest {
             box,
         )
         coord.runIfNeeded()
-        val repo = AppRepository(store, box)
+        try {
+            test(AppRepository(store, box))
+        } finally {
+            store.close()
+            root.deleteRecursively()
+        }
+    }
 
+    @Test
+    fun capturesActionSendTextAndSanitizesUnsafeFilenames() = withRepository { repo ->
+        val app = RuntimeEnvironment.getApplication()
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "Bug report")
@@ -56,8 +67,30 @@ class IncomingShareHandlerTest {
         assertFalse(sanitized.contains(".."))
         assertFalse(sanitized.contains('/'))
         assertFalse(sanitized.contains('\u0000'))
+    }
 
-        store.close()
-        root.deleteRecursively()
+    @Test
+    fun onlyUploadableImagesGetImageRefsAndPreviews() = withRepository { repo ->
+        val resolver = RuntimeEnvironment.getApplication().contentResolver
+        val types = mapOf(
+            "image/heic" to "file", "image/svg+xml" to "file",
+            "image/png" to "image", "image/jpeg" to "image", "image/webp" to "image", "image/gif" to "image",
+        )
+        for ((mime, kind) in types) {
+            val uri = Uri.parse("content://share/${mime.substringAfter('/')}")
+            shadowOf(resolver).registerInputStream(uri, byteArrayOf(1, 2, 3).inputStream())
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "$mime; charset=binary"
+                putExtra(Intent.EXTRA_STREAM, uri)
+            }
+            val captured = requireNotNull(IncomingShareHandler.captureIntent(intent, resolver, repo))
+            val saved = repo.listIncomingShares().single { it.shareId == captured.shareId }
+            val item = JSONObject(saved.payloadJson).getJSONArray("attachments").getJSONObject(0)
+            assertEquals(mime, item.getString("mimeType"))
+            assertEquals(kind, item.getString("type"))
+            assertEquals(kind == "image", item.has("previewUri"))
+        }
+        assertTrue(isUploadImage("image/png", 10_485_760))
+        assertFalse(isUploadImage("image/png", 10_485_761))
     }
 }

@@ -87,18 +87,40 @@ fn Autopilot()->Element{
     }
 }
 pub fn pretty(v:&Value)->String{serde_json::to_string_pretty(v).unwrap_or_default()}
+
+fn diff_turn(projection:&Value)->Option<u64>{
+    // Match CheckpointDiffQuery: stopped runs count, but active runs and stale checkpoints don't.
+    let runs:std::collections::HashSet<_>=list(&projection["runs"]).iter()
+        .filter(|run|matches!(text(run,"status"),"completed"|"interrupted"|"cancelled"))
+        .filter_map(|run|run["id"].as_str()).collect();
+    list(&projection["checkpoints"]).iter()
+        .filter(|c|matches!(text(c,"status"),"ready"|"missing") && runs.contains(text(c,"runId")))
+        .filter_map(|c|c["appRunOrdinal"].as_u64()).max()
+}
+
+async fn inspect(client:rpc::Rpc,method:&str,mut payload:Value)->rpc::Reply{
+    if method=="orchestration.getFullThreadDiff"{
+        let projection=client.call("orchestration.getThreadProjection",payload.clone()).await?;
+        let Some(turn)=diff_turn(&projection) else{return Ok(json!({"diff":""}))};
+        payload["toTurnCount"]=json!(turn);
+    }
+    client.call(method,payload).await
+}
+
 #[component]
 fn Inspector(name:String)->Element{
     let a=use_context::<App>();let mut path=use_signal(String::new);let mut content=use_signal(Value::default);let mut note=use_signal(String::new);
-    let project=a.workspace();let current=a.current();let cwd=current["worktreePath"].as_str().unwrap_or(text(&project,"workspaceRoot")).to_owned();
+    let cwd=a.cwd(&a.current());
     let input=match name.as_str(){
         "Git"=>("vcs.refreshStatus",json!({"cwd":cwd})),
         "Files"=>("projects.listEntries",json!({"cwd":cwd})),
         "Operator requests"=>("operatorRequests.listPending",json!({"threadId":&*a.thread.read()})),
-        "Diff"=>("orchestration.getFullThreadDiff",json!({"threadId":&*a.thread.read(),"toTurnCount":current["turnCount"].as_u64().unwrap_or(0)})),
+        "Diff"=>("orchestration.getFullThreadDiff",json!({"threadId":&*a.thread.read()})),
         _=>("",Value::Null)
     };
-    let mut refresh=use_resource(move ||{let (method,payload)=input.clone();async move{if !method.is_empty(){match a.client().call(method,payload).await{Ok(v)=>content.set(v),Err(e)=>a.report(e)}}}});
+    let mut refresh=use_resource(move ||{let (method,payload)=input.clone();async move{
+        if !method.is_empty(){match inspect(a.client(),method,payload).await{Ok(v)=>content.set(v),Err(e)=>a.report(e)}}
+    }});
     let v=content.read();
     rsx!{
         if matches!(name.as_str(),"Files"|"Pull request"){
