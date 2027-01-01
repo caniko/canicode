@@ -553,6 +553,7 @@ pub struct AuthService {
     trusted_origins: HashSet<String>,
     revocation_lock: AsyncMutex<()>,
     other_session_revocations: AtomicU64,
+    session_revoked: tokio::sync::watch::Sender<()>,
 }
 
 impl AuthService {
@@ -626,6 +627,7 @@ impl AuthService {
             trusted_origins,
             revocation_lock: AsyncMutex::new(()),
             other_session_revocations: AtomicU64::new(0),
+            session_revoked: tokio::sync::watch::Sender::new(()),
         })
     }
 
@@ -1399,6 +1401,34 @@ impl AuthService {
         self.authenticate_http_request(ctx).await
     }
 
+    // The CLI can revoke a session outside this process. Check the row before
+    // dispatch even when no in-process revocation notification has arrived.
+    pub(crate) async fn websocket_session_active(&self, session: &AuthenticatedSession) -> bool {
+        let Ok(Some(row)) = self.load_session_row(&session.session_id).await else {
+            return false;
+        };
+        let now = Utc::now();
+        row.revoked_at.is_none()
+            && row.expires_at > now
+            && session.expires_at > now
+            && row.scopes == session.scopes
+    }
+
+    pub(crate) async fn websocket_session_ended(&self, session: &AuthenticatedSession) {
+        let mut revocations = self.session_revoked.subscribe();
+        let remaining = (session.expires_at - Utc::now())
+            .to_std()
+            .unwrap_or_default();
+        let _ = tokio::time::timeout(remaining, async {
+            while self.websocket_session_active(session).await {
+                if revocations.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
     /// Revokes a client session (refusing to revoke `current_session_id`).
     pub async fn revoke_client_session(
         &self,
@@ -1427,6 +1457,9 @@ impl AuthService {
                 Ok::<_, AuthError>(n)
             })
             .await?;
+        if updated > 0 {
+            self.session_revoked.send_replace(());
+        }
         Ok(updated > 0)
     }
 
@@ -1447,6 +1480,9 @@ impl AuthService {
             .await?;
         self.other_session_revocations
             .fetch_add(1, Ordering::Release);
+        if revoked > 0 {
+            self.session_revoked.send_replace(());
+        }
         Ok(revoked as u64)
     }
 
@@ -1657,6 +1693,7 @@ impl AuthService {
         let issued_iso = fmt_iso(now);
         let session_exp_iso = fmt_iso(session_exp);
         let sid_c = session_id.clone();
+        let replaces_session = spec.replace_session_id.is_some();
 
         self.storage
             .write_tx(move |tx| {
@@ -1692,6 +1729,9 @@ impl AuthService {
                 Ok::<_, AuthError>(())
             })
             .await?;
+        if replaces_session {
+            self.session_revoked.send_replace(());
+        }
 
         Ok(IssuedBrowserSession {
             session_id,

@@ -5,6 +5,8 @@
 
 #[path = "ws_execution_runs.rs"]
 mod ws_execution_runs;
+#[path = "ws_settings.rs"]
+mod ws_settings;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -280,7 +282,8 @@ fn driver_kind(slug: &str) -> ProviderDriverKind {
 
 /// Registry of all 7 active Rust `ProviderRuntime` drivers.
 pub struct ProviderRegistry {
-    runtimes: RwLock<BTreeMap<String, Arc<dyn ProviderRuntime>>>,
+    builtins: BTreeMap<String, Arc<dyn ProviderRuntime>>,
+    configured: RwLock<BTreeMap<String, Arc<dyn ProviderRuntime>>>,
     turn_outputs: TurnOutputStore,
     omp: OhMyPiLaunchSettings,
     paperclip_sandbox: Option<PathBuf>,
@@ -527,7 +530,8 @@ impl ProviderRegistry {
 
         let paperclip_sandbox = validated_paperclip_sandbox(env);
         Self {
-            runtimes: RwLock::new(runtimes),
+            builtins: runtimes,
+            configured: RwLock::default(),
             turn_outputs,
             omp: omp_settings,
             paperclip_sandbox,
@@ -549,15 +553,19 @@ impl ProviderRegistry {
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             return;
         };
+        self.apply_provider_settings(&val);
+    }
+
+    fn apply_provider_settings(&self, val: &Value) {
         let instances = val
             .get("providerInstances")
             .and_then(Value::as_object)
             .or_else(|| val.get("providers").and_then(Value::as_object));
-        let Some(map) = instances else {
-            return;
-        };
-        let mut guard = self.runtimes.write().unwrap_or_else(|e| e.into_inner());
-        for (instance_id, entry) in map {
+        let mut configured: BTreeMap<String, Arc<dyn ProviderRuntime>> = BTreeMap::new();
+        for (instance_id, entry) in instances.into_iter().flatten() {
+            if entry["enabled"] == false {
+                continue;
+            }
             let driver = entry.get("driver").and_then(Value::as_str).unwrap_or("");
             let cfg = entry.get("config").unwrap_or(entry);
             if driver == "acpRegistry"
@@ -610,7 +618,7 @@ impl ProviderRegistry {
                     })
                     .filter(|v: &Vec<String>| !v.is_empty())
                     .unwrap_or_else(|| vec!["default".to_owned()]);
-                guard.insert(
+                configured.insert(
                     instance_id.clone(),
                     Arc::new(AcpRegistryRuntime::new(AcpRegistrySettings {
                         agent_command: PathBuf::from(cmd),
@@ -624,13 +632,15 @@ impl ProviderRegistry {
                 );
             }
         }
+        *self.configured.write().unwrap_or_else(|e| e.into_inner()) = configured;
     }
 
     pub fn get(&self, driver: &str) -> Option<Arc<dyn ProviderRuntime>> {
-        self.runtimes
+        self.configured
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(driver)
+            .or_else(|| self.builtins.get(driver))
             .cloned()
     }
 
@@ -652,12 +662,11 @@ impl ProviderRegistry {
     }
 
     pub fn driver_names(&self) -> Vec<String> {
-        self.runtimes
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .cloned()
-            .collect()
+        let configured = self.configured.read().unwrap_or_else(|e| e.into_inner());
+        let mut names: Vec<_> = self.builtins.keys().chain(configured.keys()).cloned().collect();
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     pub fn take_turn_output(&self, run_id: &str) -> Option<String> {
@@ -3447,6 +3456,7 @@ pub struct UnifiedServerState {
     pub execution_runs_v1_override: Option<bool>,
     pub draft_tx: broadcast::Sender<Vec<SyncedComposerDraftRecord>>,
     shell_project_tx: broadcast::Sender<u64>,
+    settings_write: Arc<Mutex<()>>,
     pub ws_shutdown: CancellationToken,
     ws_active_count: Arc<AtomicUsize>,
     ws_idle_notify: Arc<Notify>,
@@ -3709,6 +3719,7 @@ impl UnifiedServerState {
             execution_runs_v1_override: None,
             draft_tx,
             shell_project_tx,
+            settings_write: Arc::default(),
             ws_shutdown: CancellationToken::new(),
             ws_active_count: Arc::new(AtomicUsize::new(0)),
             ws_idle_notify: Arc::new(Notify::new()),
@@ -4597,6 +4608,7 @@ async fn serve_unified_ws_rpc(
     tokio::select! {
         biased;
         _ = state.ws_shutdown.cancelled() => {}
+        _ = state.auth.websocket_session_ended(&session) => {}
         _ = async {
             while let Some(text) = out_rx.recv().await {
                 if writer.send(Message::Text(text.into())).await.is_err() {
@@ -4651,6 +4663,9 @@ async fn serve_unified_ws_rpc(
                         }
                     }
                     "Request" => {
+                        if !state.auth.websocket_session_active(&session).await {
+                            break;
+                        }
                         let req_id = frame.id.unwrap_or(RpcRequestId::String(String::new()));
                         let method = frame.tag.unwrap_or_default();
                         let payload = frame.payload.unwrap_or(Value::Null);
@@ -4706,13 +4721,11 @@ async fn serve_unified_ws_rpc(
     }
 
     streams.shutdown().await;
-    if state.ws_shutdown.is_cancelled() {
-        let _ = tokio::time::timeout(
-            Duration::from_millis(250),
-            writer.send(Message::Close(None)),
-        )
-        .await;
-    }
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        writer.send(Message::Close(None)),
+    )
+    .await;
 }
 
 fn is_streaming_method(method: &str) -> bool {
@@ -5483,30 +5496,7 @@ pub async fn dispatch_unary_rpc(
             make_exit_success(request_id, value)
         }
         WS_METHOD_SERVER_UPDATE_SETTINGS => {
-            if !session.has_scope(AuthEnvironmentScope::SettingsWrite) {
-                return make_exit_auth_denied(request_id, AuthEnvironmentScope::SettingsWrite);
-            }
-            let settings_path = state.state_dir.join("settings.json");
-            let mut current = std::fs::read_to_string(&settings_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .unwrap_or_else(|| json!({}));
-            if let (Some(dst), Some(src)) = (current.as_object_mut(), payload.as_object()) {
-                for (k, v) in src {
-                    dst.insert(k.clone(), v.clone());
-                }
-            }
-            match serde_json::to_string_pretty(&current) {
-                Ok(encoded) => {
-                    if let Err(err) = std::fs::write(&settings_path, encoded) {
-                        return make_exit_tag(request_id, "ServerSettingsError", &err.to_string());
-                    }
-                    state.capability_resolver.freshness().invalidate_settings();
-                    state.providers.reload_from_settings(&state.state_dir);
-                    make_exit_success(request_id, current)
-                }
-                Err(err) => make_exit_tag(request_id, "ServerSettingsError", &err.to_string()),
-            }
+            ws_settings::update(request_id, payload, session, state).await
         }
         WS_METHOD_TERMINAL_OPEN
         | WS_METHOD_TERMINAL_RESTART
@@ -7252,6 +7242,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settings_updates_authorize_the_whole_patch_before_writing_or_reloading() {
+        use AuthEnvironmentScope::{ProvidersManage, SettingsWrite};
+
+        let (_dir, state, session) = build_test_state(false);
+        let path = state.state_dir.join("settings.json");
+        let call = async |payload, scopes| {
+            let client = AuthenticatedSession { scopes, ..session.clone() };
+            let result = dispatch_unary_rpc(
+                RpcRequestId::Number(1),
+                WS_METHOD_SERVER_UPDATE_SETTINGS,
+                payload,
+                &client,
+                &state,
+            )
+            .await;
+            json!(result)["exit"].take()
+        };
+        let preference = json!({"patch": {"keepAwakeWhileAgentsWork": false}});
+        let saved = call(preference.clone(), vec![SettingsWrite]).await;
+        assert_eq!(saved["value"], preference["patch"]);
+        let before = std::fs::read(&path).unwrap();
+        let instance = json!({"driver": "acpRegistry", "config": {"models": ["fixture"]}});
+        let create = json!({
+            "patch": {},
+            "providerInstanceMutation": {"operation":"create", "instanceId":"fixture", "instance":instance}
+        });
+        let replace = json!({"patch":{"providerInstances":{"fixture":instance}}});
+        for update in [replace.clone(), create.clone()] {
+            let denied = call(update, vec![SettingsWrite]).await;
+            assert_eq!(denied["cause"][0]["error"]["requiredPermission"], "providers:manage");
+        }
+        let mut mixed = create.clone();
+        mixed["patch"] = preference["patch"].clone();
+        let denied = call(mixed, vec![ProvidersManage]).await;
+        assert_eq!(denied["cause"][0]["error"]["requiredPermission"], "settings:write");
+        for invalid in [
+            replace["patch"].clone(),
+            json!({"patch":{"providers":{}}}),
+            json!({"patch":{}, "providerInstanceMutation":null}),
+            json!({"patch":{"providerInstances":{"fixture":{"driver":"acpRegistry","commandArgs":[]}}}}),
+        ] {
+            let result = call(invalid, vec![SettingsWrite, ProvidersManage]).await;
+            assert_eq!(result["cause"][0]["error"]["_tag"], "ServerSettingsError");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(state.providers.get("fixture").is_none());
+        let created = call(create.clone(), vec![ProvidersManage]).await;
+        assert_eq!(created["value"]["providerInstances"]["fixture"], instance);
+        assert!(state.providers.get("fixture").is_some());
+        let mut duplicate = create;
+        duplicate["patch"] = json!({"providerInstances":{}});
+        let duplicate = call(duplicate, vec![ProvidersManage]).await;
+        assert_eq!(duplicate["cause"][0]["error"]["_tag"], "ServerSettingsError");
+        let upsert = json!({
+            "patch": {"keepAwakeWhileAgentsWork": true},
+            "providerInstanceMutation": {
+                "operation":"upsert", "instanceId":"fixture", "instance":{"driver":"acpRegistry","enabled":false}
+            }
+        });
+        let changed = call(upsert, vec![SettingsWrite, ProvidersManage]).await;
+        assert_eq!(changed["value"]["keepAwakeWhileAgentsWork"], true);
+        assert!(state.providers.get("fixture").is_none());
+        let restored = call(replace, vec![ProvidersManage]).await;
+        assert_eq!(restored["value"]["providerInstances"]["fixture"], instance);
+        assert!(state.providers.get("fixture").is_some());
+        let remove = json!({
+            "patch": {}, "providerInstanceMutation": {"operation":"remove", "instanceId":"fixture"}
+        });
+        let removed = call(remove, vec![ProvidersManage]).await;
+        assert_eq!(removed["value"]["providerInstances"], json!({}));
+        assert!(state.providers.get("fixture").is_none());
+    }
+
+    #[tokio::test]
     async fn paperclip_status_reports_the_loaded_admission_key() {
         use crate::policy::paperclip::{ed25519_spki_pem, spki_fingerprint_hex};
 
@@ -8113,10 +8177,11 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(2), stream_task).await;
     }
 
-    #[tokio::test]
-    async fn shutdown_websockets_closes_active_upgraded_connections_cleanly() {
-        use futures_util::{SinkExt, StreamExt};
-        let (_dir, state, _session) = build_test_state(false);
+    type TestSocket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn open_test_socket(state: &UnifiedServerState) -> (TestSocket, String, JoinHandle<()>) {
         let pair = state.auth.issue_startup_pairing_credential().await.unwrap();
         let issued = state
             .auth
@@ -8148,8 +8213,49 @@ mod tests {
             "ws://{addr}{ROUTE_WEBSOCKET}?orchestrationProtocol={PROTOCOL_VERSION_TEXT}&wsTicket={}",
             ticket.ticket
         );
-        let (mut ws_stream, resp) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let (ws_stream, resp) = tokio_tungstenite::connect_async(&url).await.unwrap();
         assert_eq!(resp.status().as_u16(), 101);
+        (ws_stream, issued.session_id, server_task)
+    }
+
+    #[tokio::test]
+    async fn websocket_revocation_closes_idle_connections_and_expiry_blocks_both_rpc_paths() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let request = |tag: &str| Message::Text(json!({
+            "_tag": "Request", "id": "1", "tag": tag, "payload": {}, "headers": []
+        }).to_string().into());
+        for next in [None, Some(WS_METHOD_SERVER_GET_SETTINGS), Some(WS_METHOD_ORCHESTRATION_SUBSCRIBE_SHELL)] {
+            let (_dir, state, _) = build_test_state(false);
+            let (mut socket, sid, server) = open_test_socket(&state).await;
+            socket.send(request(WS_METHOD_SERVER_GET_SETTINGS)).await.unwrap();
+            let reply = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&reply).unwrap()["exit"]["_tag"], "Success");
+            if let Some(method) = next {
+                state.storage.write(move |conn| {
+                    conn.execute(
+                        "UPDATE auth_sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE session_id = ?1",
+                        [sid],
+                    )?;
+                    Ok::<_, crate::storage::StorageError>(())
+                }).await.unwrap();
+                socket.send(request(method)).await.unwrap();
+            } else {
+                assert!(state.auth.revoke_session_unchecked(&sid).await.unwrap());
+            }
+            let frame = tokio::time::timeout(Duration::from_secs(2), socket.next()).await.unwrap();
+            assert!(matches!(frame, Some(Ok(Message::Close(_)))), "{next:?}: {frame:?}");
+            server.abort();
+            let _ = server.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_websockets_closes_active_upgraded_connections_cleanly() {
+        use futures_util::{SinkExt, StreamExt};
+        let (_dir, state, _session) = build_test_state(false);
+        let (mut ws_stream, _, server_task) = open_test_socket(&state).await;
 
         assert_eq!(state.active_ws_connections(), 1);
 
