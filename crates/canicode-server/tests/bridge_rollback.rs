@@ -389,7 +389,7 @@ fn pinned(run: &str, root: &str) -> Result<()> {
     let row = rows.next()?.context("missing pinned run input")?;
     ensure!(row.get_ref(0)?.as_str()? == root, "root SHA changed");
     ensure!(
-        row.get_ref(1)?.as_str()? == WORKSPACE,
+        row.get_ref(1)?.as_str()? == WORKSPACE.as_str(),
         "workspace root changed"
     );
     // Prepared plans wrap the compiled document with source-thread metadata.
@@ -953,7 +953,7 @@ async fn qualify(history: History) -> Result<()> {
     let mut writer = Listener::bind(WRITER, "scoped", &[])?;
     let mut google = Listener::bind("worker-google.sock", "checkout_read_only", &[])?;
     let mut initial = node().await?;
-    initial.create(PROJECT, WORKSPACE, PARENT).await?;
+    initial.create(PROJECT, &WORKSPACE, PARENT).await?;
     let seq = initial.message("initial", &markers[0]).await?;
     set_draft(&mut initial, "node", 1000).await?;
     initial.stop().await?;

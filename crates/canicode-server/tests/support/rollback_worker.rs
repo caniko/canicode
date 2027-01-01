@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -43,15 +43,22 @@ pub const EFFORTS: &str = "low,medium,high,xhigh";
 pub const PROJECT: &str = "rollback-project";
 pub const PARENT: &str = "rollback-parent";
 pub const HOME: &str = "/home/tester";
-pub const ROOT: &str = "/srv/fixture/canix";
-pub const WORKSPACE: &str = "/srv/fixture/canix/projects/owned/rollback";
-pub const POOL: &str = "/home/tester/.local/state/canicode/worktrees";
+pub static ROOT: LazyLock<String> = LazyLock::new(|| fixture_root("CANICODE_OMP_READ_ONLY_ROOT"));
+pub static WORKSPACE: LazyLock<String> =
+    LazyLock::new(|| format!("{}/projects/owned/rollback", *ROOT));
+pub static POOL: LazyLock<String> = LazyLock::new(|| fixture_root("CANICODE_OMP_WORKTREE_ROOT"));
 pub const STATE: &str = "/home/tester/base/userdata";
 pub const DB: &str = "/home/tester/base/userdata/statev2.sqlite";
 pub const PROXY: &str = "/run/user/1000/fleetix-agent-proxy";
 pub const REVIEWER: &str = "astra-reviewer.sock";
 pub const WRITER: &str = "paperclip-omp.sock";
 pub const LIMIT: Duration = Duration::from_secs(30);
+
+fn fixture_root(name: &str) -> String {
+    let path = env::var(name).unwrap_or_else(|_| panic!("missing packaged worker setting {name}"));
+    assert!(Path::new(&path).is_absolute(), "{name} must be absolute");
+    path
+}
 
 fn executable(var: &str) -> Result<PathBuf> {
     let path = PathBuf::from(env::var_os(var).with_context(|| format!("missing {var}"))?);
@@ -107,7 +114,7 @@ pub fn isolated(
             "--dir",
             PROXY,
             "--dir",
-            ROOT,
+            ROOT.as_str(),
             "--dir",
             HOME,
             "--chdir",
@@ -165,6 +172,9 @@ pub fn isolated(
     let status = cmd
         .env("PATH", env::join_paths(dirs)?)
         .env("HOME", HOME)
+        // Recreate the launcher's compiled path names, never bind the host directories.
+        .env("CANICODE_OMP_READ_ONLY_ROOT", ROOT.as_str())
+        .env("CANICODE_OMP_WORKTREE_ROOT", POOL.as_str())
         .env("FIXTURE_IDENT", String::from_utf8(author.stdout)?.trim())
         .env("CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS", EFFORTS)
         .args([
@@ -181,7 +191,7 @@ pub fn isolated(
 
 pub fn git(args: &[&str]) -> Result<String> {
     let out = Command::new("git")
-        .current_dir(WORKSPACE)
+        .current_dir(WORKSPACE.as_str())
         .args(args)
         .output()?;
     ensure!(out.status.success(), "fixture git {} failed", args[0]);
@@ -192,7 +202,7 @@ pub fn advance(parent: Option<&str>) -> Result<String> {
     let tree = git(&["write-tree"])?;
     let ident = env::var("FIXTURE_IDENT")?;
     let mut hash = Command::new("git")
-        .current_dir(WORKSPACE)
+        .current_dir(WORKSPACE.as_str())
         .args(["hash-object", "-t", "commit", "-w", "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -214,14 +224,15 @@ pub fn advance(parent: Option<&str>) -> Result<String> {
 pub fn seed() -> Result<[String; 4]> {
     let markers = ["history", "workspace", "ref", "settings"]
         .map(|kind| format!("{kind}{}", Uuid::new_v4().simple()));
-    for dir in [STATE, POOL, WORKSPACE] {
+    for dir in [STATE, POOL.as_str(), WORKSPACE.as_str()] {
         fs::create_dir_all(dir)?;
     }
     fs::write("/home/tester/base/.product-identity", "canicode\n")?;
     git(&["init", "-q", "-b", "main"])?;
-    fs::write(Path::new(WORKSPACE).join("AGENTS.md"), &markers[1])?;
+    let workspace = Path::new(WORKSPACE.as_str());
+    fs::write(workspace.join("AGENTS.md"), &markers[1])?;
     for file in ["first.txt", "last.txt"] {
-        fs::write(Path::new(WORKSPACE).join(file), "before\n")?;
+        fs::write(workspace.join(file), "before\n")?;
     }
     git(&["add", "."])?;
     let root = advance(None)?;
@@ -304,9 +315,9 @@ fn mounts(pid: i32, markers: &[String]) -> Result<()> {
         "canary in OMP process"
     );
     for denied in [
-        ROOT,
+        ROOT.as_str(),
         HOME,
-        POOL,
+        POOL.as_str(),
         PROXY,
         "/bin/sh",
         "/run/coordinator.sock",
@@ -649,7 +660,7 @@ pub fn command(var: &str) -> Result<tokio::process::Command> {
             Path::new(PROXY).join(REVIEWER),
         )
         .env("CANICODE_OMP_READ_ONLY_MODEL", MODEL)
-        .env("CANICODE_OMP_READ_ONLY_ROOT", ROOT)
+        .env("CANICODE_OMP_READ_ONLY_ROOT", ROOT.as_str())
         .env(
             "CANICODE_OMP_SUPPLIED_ONLY_SOCKET",
             Path::new(PROXY).join(REVIEWER),
@@ -662,9 +673,9 @@ pub fn command(var: &str) -> Result<tokio::process::Command> {
             "CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS",
             env::var("CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS")?,
         )
-        .env("CANICODE_OMP_SCOPED_ROOT", format!("{ROOT}/projects/owned"))
-        .env("CANICODE_OMP_SCOPED_READ_ONLY_ROOT", ROOT)
-        .env("CANICODE_OMP_WORKTREE_ROOT", POOL)
+        .env("CANICODE_OMP_SCOPED_ROOT", format!("{}/projects/owned", *ROOT))
+        .env("CANICODE_OMP_SCOPED_READ_ONLY_ROOT", ROOT.as_str())
+        .env("CANICODE_OMP_WORKTREE_ROOT", POOL.as_str())
         .env(
             "CANICODE_OMP_SUPPLIED_ONLY_LAUNCHER",
             executable("SUPPLIED")?,

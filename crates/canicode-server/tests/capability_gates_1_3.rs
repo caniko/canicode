@@ -30,7 +30,7 @@ fn settings() -> Result<OhMyPiLaunchSettings> {
         Ok(WorkerProfileConfig {
             launcher_path: env::var(var)?.into(),
             listener_socket: Path::new(PROXY).join(socket),
-            admitted_root: (profile != PROFILE).then(|| ROOT.into()),
+            admitted_root: (profile != PROFILE).then(|| ROOT.as_str().into()),
             expected_profile_name: profile.into(),
             expected_model: MODEL.into(),
             configured_efforts: env::var("CANICODE_OMP_SCOPED_READ_ONLY_EFFORTS")?
@@ -49,7 +49,7 @@ fn settings() -> Result<OhMyPiLaunchSettings> {
 
 async fn profiles(restored: bool) -> Result<()> {
     let settings = settings()?;
-    let root = Some(Path::new(WORKSPACE));
+    let root = Some(Path::new(WORKSPACE.as_str()));
     let matrix = evaluate_four_way_profiles(
         &settings,
         &UnixListenerHealthProbe,
@@ -162,7 +162,7 @@ async fn surfaces(app: &mut App, parent: &mut Parent, restored: bool) -> Result<
     for isolation in ["existing_worktree", "supplied_only"] {
         let mut input = json!({"mode":"preflight","isolation":isolation,"target":{"providerInstanceId":"ohmypi","model":MODEL,"effort":"xhigh"},"writeScope":{"isolation":"read_only","paths":[]}});
         if isolation == "existing_worktree" {
-            input["worktreePath"] = json!(format!("{POOL}/review"));
+            input["worktreePath"] = json!(format!("{}/review", *POOL));
         }
         serde_json::from_value::<BodylessPreflightRequest>(input.clone())?
             .validate()
@@ -200,7 +200,7 @@ fn atlas_drift() -> Result<()> {
             "worktree",
             "add",
             "--detach",
-            &format!("{POOL}/review"),
+            &format!("{}/review", *POOL),
             "main",
         ])?;
         let mut writer = Listener::bind(WRITER, "scoped", &[])?;
@@ -210,7 +210,7 @@ fn atlas_drift() -> Result<()> {
             "reviewer must start absent"
         );
         let mut app = App::start(RUST).await?;
-        app.create(PROJECT, WORKSPACE, PARENT).await?;
+        app.create(PROJECT, &WORKSPACE, PARENT).await?;
         let mut parent = app.parent().await?;
         surfaces(&mut app, &mut parent, false).await?;
         let mut checkout = Listener::bind(REVIEWER, "read_only", &markers)?;
@@ -244,7 +244,7 @@ fn server_canary() -> Result<()> {
         let mut writer = Listener::bind(WRITER, "scoped", &[])?;
         let mut google = Listener::bind("worker-google.sock", "checkout_read_only", &[])?;
         let mut app = App::start(RUST).await?;
-        app.create(PROJECT, WORKSPACE, PARENT).await?;
+        app.create(PROJECT, &WORKSPACE, PARENT).await?;
         app.message("canary-history", &markers[0]).await?;
         let mut parent = app.parent().await?;
         let text = packet();
@@ -283,7 +283,7 @@ fn adapter_rejects_oversize_before_launch() -> Result<()> {
         let error = runtime
             .start_turn(ProviderTurnRequest {
                 run_id: RunId::new("over-limit"),
-                workspace: WorkspaceHandle::new(ProjectId::new(PROJECT), WORKSPACE),
+                workspace: WorkspaceHandle::new(ProjectId::new(PROJECT), WORKSPACE.as_str()),
                 provider_instance_id: "ohmypi".into(),
                 model: MODEL.into(),
                 prompt,
@@ -316,7 +316,7 @@ fn packaged_worker_boundary() -> Result<()> {
         let packet = packet();
         let mut child = tokio::process::Command::new(env::var("SUPPLIED")?)
             .args([PROFILE, "xhigh"])
-            .current_dir(WORKSPACE)
+            .current_dir(WORKSPACE.as_str())
             .env("CANARY", &markers[0])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
