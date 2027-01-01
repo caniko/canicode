@@ -441,9 +441,9 @@ async fn run_serve(args: &[String]) -> i32 {
         }
     };
 
-    let (managed_policy, managed_policy_summary) =
+    let (managed_policy, managed_policy_document) =
         match load_managed_policy_bundle(default_managed_policy_path()) {
-            Ok(Some((persisted, doc))) => (Some(Some(persisted)), Some(summarize_managed_policy(&doc))),
+            Ok(Some((persisted, doc))) => (Some(Some(persisted)), Some(Arc::new(doc))),
             Ok(None) => (Some(None), None),
             Err(err) => {
                 eprintln!("{err}");
@@ -487,8 +487,8 @@ async fn run_serve(args: &[String]) -> i32 {
         base_dir: base_dir.clone(),
         state_dir: state_dir.clone(),
         server_version: cfg.server_version.clone(),
-        managed_policy: managed_policy.clone().flatten(),
-        managed_policy_summary,
+        managed_policy_summary: managed_policy_document.as_deref().map(summarize_managed_policy),
+        managed_policy: managed_policy_document,
         bootstrap: Some(bootstrap),
         hostname: Some(label),
         cwd: std::env::current_dir().ok(),

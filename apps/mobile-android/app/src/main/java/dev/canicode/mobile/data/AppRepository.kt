@@ -370,6 +370,14 @@ class AppRepository(
     }
 
     fun saveCachedShellSnapshot(environmentId: String, payload: String, updatedAtMs: Long = System.currentTimeMillis()) {
+        saveSnapshot(environmentId, "shell", "shell", payload, updatedAtMs)
+    }
+
+    fun saveCachedThreadSnapshot(environmentId: String, threadId: String, payload: String) {
+        saveSnapshot(environmentId, "thread", threadId, payload, System.currentTimeMillis())
+    }
+
+    private fun saveSnapshot(environmentId: String, kind: String, key: String, payload: String, updatedAtMs: Long) {
         val gen = activeGeneration()
         store.writableDatabase().insertWithOnConflict(
             "client_cache",
@@ -377,8 +385,8 @@ class AppRepository(
             ContentValues().apply {
                 put("generation", gen)
                 put("environment_id", environmentId)
-                put("kind", "shell")
-                put("cache_key", "shell")
+                put("kind", kind)
+                put("cache_key", key)
                 put("schema_version", 1)
                 put("payload", payload)
                 put("updated_at", updatedAtMs)

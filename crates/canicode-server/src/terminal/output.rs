@@ -145,6 +145,9 @@ impl TerminalHistoryBuffer {
 pub struct TerminalSnapshotPayload {
     pub thread_id: String,
     pub terminal_id: String,
+    pub cwd: std::path::PathBuf,
+    pub worktree_path: Option<std::path::PathBuf>,
+    pub pid: Option<u32>,
     pub history: String,
     pub cols: u16,
     pub rows: u16,
@@ -186,6 +189,8 @@ impl TerminalStreamEvent {
             + match self {
                 Self::Snapshot { snapshot } => {
                     snapshot.thread_id.len() + snapshot.terminal_id.len() + snapshot.history.len()
+                        + snapshot.cwd.as_os_str().len()
+                        + snapshot.worktree_path.as_ref().map_or(0, |p| p.as_os_str().len())
                 }
                 Self::Output {
                     thread_id,

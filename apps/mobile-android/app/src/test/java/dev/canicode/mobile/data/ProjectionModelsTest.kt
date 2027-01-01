@@ -15,6 +15,21 @@ import org.robolectric.annotation.Config
 
 class ProjectionModelsTest {
     @Test
+    fun approvalButtonsRetainWireDecisionsAndProviderWarnings() {
+        val detail = ProjectionParser.parseThreadDetailSnapshot("env", """
+            {"thread":{"id":"t","pendingRuntimeRequest":{"requestId":"req","options":[
+                {"decision":"accept","label":"Allow once"},
+                {"decision":"acceptAlways","label":"Always allow","warning":"Includes future requests"},
+                "decline"
+            ]}}}
+        """)
+        val options = requireNotNull(detail.pendingRequest).options
+        assertEquals(ApprovalOption("accept", "Allow once"), options[0])
+        assertEquals(ApprovalOption("acceptAlways", "Always allow", "Includes future requests"), options[1])
+        assertEquals("decline", options[2].decision)
+    }
+
+    @Test
     fun liveTurnItemsReplaceStreamingRowsWithoutReplayingStaleUpdates() {
         val initial = ProjectionParser.parseThreadDetailSnapshot(
             "env",

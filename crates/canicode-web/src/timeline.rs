@@ -7,8 +7,20 @@ use canicode_protocol::orchestration::expand_record_id_table;
 fn row(item:&Value)->TimelineRowModel{
     let kind=text(item,"type");
     let (role,label)=match kind {"user_message"=>(TimelineRole::User,"You"),"assistant_message"=>(TimelineRole::Assistant,"Assistant"),_=>(TimelineRole::System,kind)};
-    let body=["text","markdown","message","command","title","summary","content"].iter().find_map(|k|item[k].as_str()).unwrap_or_default();
-    TimelineRowModel{id:text(item,"id").into(),role,author_label:label.replace('_'," "),timestamp_label:text(item,"createdAt").into(),blocks:vec![TimelineBlock::MarkdownText{text:body.to_string()}]}
+    let blocks = if kind == "command_execution" {
+        ["input", "output"].into_iter().filter_map(|field| {
+            let source = item[field].as_str().filter(|s| !s.is_empty())?;
+            Some(TimelineBlock::CodeBlock {
+                language: field.into(),
+                source: source.into(),
+                tokens: Vec::new(),
+            })
+        }).collect()
+    } else {
+        let body=["text","markdown","message","command","title","summary","content"].iter().find_map(|k|item[k].as_str()).unwrap_or_default();
+        vec![TimelineBlock::MarkdownText{text:body.to_string()}]
+    };
+    TimelineRowModel{id:text(item,"id").into(),role,author_label:label.replace('_'," "),timestamp_label:text(item,"createdAt").into(),blocks}
 }
 fn upsert(rows:&mut Vec<TimelineRowModel>,item:&Value){
     let r=row(item);
@@ -134,7 +146,13 @@ pub fn Timeline()->Element{
             for r in &s.timeline_rows{
                 article{key:"{r.id}",id:"row-{r.id}",class:if *a.find.read() && s.search_matches.get(s.active_search_index).is_some_and(|h|h.row_id==r.id){"hit"},
                     strong{class:if r.role==TimelineRole::User{"user"},"{r.author_label}"}small{" {r.timestamp_label}"}
-                    for block in &r.blocks{if let TimelineBlock::MarkdownText{text}=block{Rich{body:text.clone()}}}
+                    for block in &r.blocks {
+                        if let TimelineBlock::MarkdownText{text}=block {
+                            Rich{body:text.clone()}
+                        } else if let TimelineBlock::CodeBlock{source,language,..}=block {
+                            pre{aria_label:"{language}",code{"{source}"}}
+                        }
+                    }
                 }
             }
             for item in &extras.read().other {WorkItem{item:item.clone()}}

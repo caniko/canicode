@@ -369,6 +369,12 @@ class ExpoMigrationIntegrationTest {
         assertEquals(setOf("share-1", "share-2"), repo.listIncomingShares().map { it.shareId }.toSet())
         assertEquals(2, repo.listAttachments().size)
         assertTrue(repo.loadCachedShellSnapshots()["env-1"].orEmpty().contains("42"))
+        val snapshot = """{"snapshotSequence":43,"projection":{"thread":{"id":"thread-active"}}}"""
+        repo.saveCachedThreadSnapshot("env-1", "thread-active", snapshot)
+        val reopened = AppRepository(store, secretBox)
+        assertEquals(snapshot, reopened.loadCachedThreadSnapshot("env-1", "thread-active"))
+        assertEquals(null, reopened.loadCachedThreadSnapshot("env-2", "thread-active"))
+        assertEquals(null, reopened.loadCachedThreadSnapshot("env-1", "other"))
         val relay = repo.loadDialableRoutes("env-2").single()
         assertEquals("https://relay.example.org", relay.route.origin)
         assertEquals(dpopThumbprint, relay.proofKey?.thumbprint)

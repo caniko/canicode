@@ -13,12 +13,14 @@ data class ProjectShellProjection(
     val stableKey: String get() = "project:$environmentId:$id"
 }
 
+data class ApprovalOption(val decision: String, val label: String, val warning: String = "")
+
 data class PendingRequestProjection(
     val requestId: String,
     val kind: String,
     val title: String,
     val summary: String,
-    val options: List<String>,
+    val options: List<ApprovalOption>,
     val questions: List<InputQuestion>?,
     val operator: OperatorRequest? = null,
 )
@@ -665,9 +667,11 @@ object ProjectionParser {
         val options = buildList {
             for (i in 0 until optionsArr.length()) {
                 val item = optionsArr.opt(i)
-                when (item) {
-                    is String -> add(item)
-                    is JSONObject -> item.optString("label", item.optString("id", "")).takeIf { it.isNotBlank() }?.let(::add)
+                val option = item as? JSONObject
+                val decision = item as? String ?: option?.optString("decision") ?: continue
+                when (decision) {
+                    "accept", "acceptForSession", "acceptAlways", "decline", "cancel" ->
+                        add(ApprovalOption(decision, option?.optString("label", decision) ?: decision, option?.optString("warning").orEmpty()))
                 }
             }
         }

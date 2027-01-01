@@ -7,6 +7,8 @@
 mod ws_execution_runs;
 #[path = "ws_settings.rs"]
 mod ws_settings;
+#[path = "ws_terminal.rs"]
+mod ws_terminal;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -70,7 +72,7 @@ use canicode_protocol::rpc::{
     WS_METHOD_EXECUTION_PLANS_CONTEXT, WS_METHOD_EXECUTION_PLANS_DELETE,
     WS_METHOD_EXECUTION_PLANS_GET, WS_METHOD_EXECUTION_PLANS_LIST,
     WS_METHOD_EXECUTION_PLANS_PREPARE, WS_METHOD_EXECUTION_PLANS_SET_DEFAULTS,
-    WS_METHOD_ORCHESTRATION_DISPATCH_COMMAND,
+    WS_METHOD_ORCHESTRATION_DISPATCH_COMMAND, WS_METHOD_ORCHESTRATION_LAUNCH_THREAD,
     WS_METHOD_ORCHESTRATION_GET_PAPERCLIP_ADMISSION_STATUS,
     WS_METHOD_ORCHESTRATION_GET_THREAD_PROJECTION, WS_METHOD_ORCHESTRATION_SUBSCRIBE_SHELL,
     WS_METHOD_ORCHESTRATION_SUBSCRIBE_THREAD, WS_METHOD_SERVER_GET_CONFIG, WS_METHOD_SERVER_PROBE,
@@ -151,7 +153,7 @@ use crate::orchestration::outbox::{
 };
 use crate::orchestration::sink::CommitCommandInput;
 use crate::orchestration::store::{
-    CommandReceiptStatus, CoreLedgerSink, EVENT_LOG_PRUNED_THROUGH, ProjectChange, StoreError,
+    CommandReceipt, CommandReceiptStatus, CoreLedgerSink, EVENT_LOG_PRUNED_THROUGH, ProjectChange, StoreError,
     encode_event_command_id, load_thread_projection_in_conn, load_thread_shell_in_conn,
 };
 use crate::policy::commissioning::{
@@ -182,7 +184,7 @@ use crate::providers::pi::{PiDriver, PiDriverConfig};
 use crate::storage::{
     ServerRuntimeBootstrap, Storage, ensure_private_dir, find_executable_in_env,
 };
-use crate::systemd::{PersistedManagedPolicy, system_hostname};
+use crate::systemd::system_hostname;
 use crate::terminal::service::{TerminalOpenRequest, TerminalService};
 use crate::terminal::worktree::WorkspaceAdmitter;
 use crate::traits::{
@@ -3429,7 +3431,7 @@ pub struct UnifiedServerState {
     pub base_dir: PathBuf,
     pub state_dir: PathBuf,
     pub server_version: String,
-    pub managed_policy: Option<PersistedManagedPolicy>,
+    pub managed_policy: Option<Arc<canicode_protocol::auth::ManagedPolicyDocument>>,
     pub managed_policy_summary: Option<Value>,
     pub bootstrap: ServerRuntimeBootstrap,
     pub hostname: String,
@@ -3472,7 +3474,7 @@ pub struct UnifiedServerInit {
     pub base_dir: PathBuf,
     pub state_dir: PathBuf,
     pub server_version: String,
-    pub managed_policy: Option<PersistedManagedPolicy>,
+    pub managed_policy: Option<Arc<canicode_protocol::auth::ManagedPolicyDocument>>,
     pub managed_policy_summary: Option<Value>,
     pub bootstrap: Option<ServerRuntimeBootstrap>,
     pub hostname: Option<String>,
@@ -3483,6 +3485,38 @@ pub struct UnifiedServerInit {
 }
 
 impl UnifiedServerState {
+    fn runtime_ceiling(&self, session: Option<RuntimeMode>) -> RuntimeMode {
+        self.managed_policy.as_ref()
+            .and_then(|doc| doc.limits.as_ref()?.max_runtime_mode)
+            .into_iter()
+            .chain(session)
+            .min()
+            .unwrap_or(RuntimeMode::FullAccess)
+    }
+
+    fn allowed_drivers(&self) -> Option<&[ProviderDriverKind]> {
+        self.managed_policy.as_ref()?.limits.as_ref()?
+            .providers.as_ref()?.allowed_drivers.as_deref()
+    }
+
+    fn admit_turn(
+        &self,
+        mode: RuntimeMode,
+        ceiling: RuntimeMode,
+        instance: &str,
+    ) -> Result<Option<Arc<dyn ProviderRuntime>>, String> {
+        if mode > ceiling {
+            return Err("Runtime mode exceeds the configured ceiling.".into());
+        }
+        let runtime = self.providers.resolve_by_instance_id(instance);
+        if let Some(allowed) = self.allowed_drivers()
+            && !runtime.as_ref().is_some_and(|r| allowed.contains(&r.driver_kind()))
+        {
+            return Err("Provider is not permitted by managed policy.".into());
+        }
+        Ok(runtime)
+    }
+
     pub fn build(init: UnifiedServerInit) -> Result<Self, String> {
         let omp = build_ohmypi_launch_settings(&init.env);
         Self::build_with_runtimes(init, omp, None)
@@ -3679,6 +3713,8 @@ impl UnifiedServerState {
             mcp_executor.clone(),
             paperclip_policy,
         )
+        .with_runtime_mode_ceiling(init.managed_policy.as_ref()
+            .and_then(|doc| doc.limits.as_ref()?.max_runtime_mode))
         .with_paperclip_resolver(mcp_executor);
 
         Ok(Self {
@@ -3884,20 +3920,20 @@ impl EffectExecutor for UnifiedEffectExecutor {
                     .unwrap_or("")
                     .to_owned();
 
-                let Some(runtime) = self.state.providers.resolve_by_instance_id(&instance_id)
-                else {
-                    let err_msg = format!("unknown provider instance `{instance_id}`");
-                    let ctx = DeciderContext {
-                        now: now_iso(),
-                        command_id: CommandId::new(format!("worker:fail:{}", run_id.as_str()))
-                            .expect("valid command id"),
-                        id_prefix: format!("event:worker:{}", Uuid::new_v4()),
-                    };
-                    let _ = self
-                        .state
-                        .orchestration
-                        .sink
-                        .dispatch_command(
+                let admission = self.state.admit_turn(
+                    proj.thread.runtime_mode, self.state.runtime_ceiling(None), &instance_id,
+                ).and_then(|runtime| runtime
+                    .ok_or_else(|| format!("unknown provider instance `{instance_id}`")));
+                let runtime = match admission {
+                    Ok(runtime) => runtime,
+                    Err(err_msg) => {
+                        let ctx = DeciderContext {
+                            now: now_iso(),
+                            command_id: CommandId::new(format!("worker:fail:{}", run_id.as_str()))
+                                .expect("valid command id"),
+                            id_prefix: format!("event:worker:{}", Uuid::new_v4()),
+                        };
+                        let _ = self.state.orchestration.sink.dispatch_command(
                             &ctx,
                             &OrchestrationCommand::RunFail {
                                 thread_id: effect.thread_id.clone(),
@@ -3905,9 +3941,9 @@ impl EffectExecutor for UnifiedEffectExecutor {
                                 error: err_msg.clone(),
                             },
                             None,
-                        )
-                        .await;
-                    return EffectExecutionOutcome::Failed { error: err_msg };
+                        ).await;
+                        return EffectExecutionOutcome::Failed { error: err_msg };
+                    }
                 };
 
                 let paperclip = proj.thread.paperclip_policy.is_some();
@@ -4739,6 +4775,8 @@ fn is_streaming_method(method: &str) -> bool {
             | WS_METHOD_SUBSCRIBE_SERVER_LIFECYCLE
             | WS_METHOD_SUBSCRIBE_AUTH_ACCESS
             | WS_METHOD_SUBSCRIBE_TERMINAL_METADATA
+            | WS_METHOD_TERMINAL_ATTACH
+            | WS_METHOD_TERMINAL_OBSERVE
     )
 }
 
@@ -4754,6 +4792,19 @@ async fn run_stream_rpc(
     mut cancel_rx: mpsc::Receiver<()>,
 ) {
     match method.as_str() {
+        WS_METHOD_TERMINAL_ATTACH | WS_METHOD_TERMINAL_OBSERVE => {
+            let observe = method == WS_METHOD_TERMINAL_OBSERVE;
+            let scope = if observe { AuthEnvironmentScope::TerminalRead } else { AuthEnvironmentScope::TerminalOperate };
+            let exit = if !session.has_scope(scope) {
+                make_exit_auth_denied(request_id, scope)
+            } else {
+                match ws_terminal::stream(&state, &request_id, payload, observe, &out_tx, &mut ack_rx, &mut cancel_rx).await {
+                    Ok(()) => make_exit_success(request_id, Value::Null),
+                    Err(message) => make_exit_tag(request_id, "TerminalError", &message),
+                }
+            };
+            let _ = out_tx.send(serialize_server_frame(&exit)).await;
+        }
         WS_METHOD_ORCHESTRATION_SUBSCRIBE_SHELL => {
             if !session.has_scope(AuthEnvironmentScope::OrchestrationRead) {
                 let _ = out_tx
@@ -5287,12 +5338,26 @@ pub async fn dispatch_unary_rpc(
                 Err(msg) => make_exit_tag(request_id, "ComposerDraftSyncError", &msg),
             }
         }
-        WS_METHOD_ORCHESTRATION_DISPATCH_COMMAND => {
+        WS_METHOD_ORCHESTRATION_DISPATCH_COMMAND | WS_METHOD_ORCHESTRATION_LAUNCH_THREAD => {
             if !session.has_scope(AuthEnvironmentScope::OrchestrationOperate) {
                 return make_exit_auth_denied(request_id, AuthEnvironmentScope::OrchestrationOperate);
             }
-            match dispatch_wire_orchestration_command(state, payload).await {
-                Ok(seq) => make_exit_success(request_id, json!({ "sequence": seq })),
+            let launch = method == WS_METHOD_ORCHESTRATION_LAUNCH_THREAD;
+            match dispatch_wire_orchestration_command(state, session, payload, launch).await {
+                Ok(receipt) if launch => {
+                    let Ok(thread_id) = ThreadId::new(receipt.aggregate_id) else {
+                        return make_exit_tag(request_id, "OrchestrationError", "invalid launch receipt");
+                    };
+                    match state.orchestration.store.load_thread_projection(&thread_id).await {
+                        Ok(Some(projection)) => make_exit_success(request_id, json!({
+                            "threadId": thread_id, "projection": projection,
+                            "resumed": false, "sequence": receipt.result_sequence,
+                        })),
+                        Ok(None) => make_exit_tag(request_id, "OrchestrationThreadNotFoundError", "thread not found"),
+                        Err(e) => make_exit_tag(request_id, "OrchestrationError", &e.to_string()),
+                    }
+                }
+                Ok(receipt) => make_exit_success(request_id, json!({ "sequence": receipt.result_sequence })),
                 Err((tag, msg)) => make_exit_tag(request_id, tag, &msg),
             }
         }
@@ -5500,8 +5565,6 @@ pub async fn dispatch_unary_rpc(
         }
         WS_METHOD_TERMINAL_OPEN
         | WS_METHOD_TERMINAL_RESTART
-        | WS_METHOD_TERMINAL_ATTACH
-        | WS_METHOD_TERMINAL_OBSERVE
         | WS_METHOD_TERMINAL_WRITE
         | WS_METHOD_TERMINAL_RESIZE
         | WS_METHOD_TERMINAL_CLEAR
@@ -5650,49 +5713,18 @@ async fn dispatch_terminal_rpc(
     session: &AuthenticatedSession,
     state: &UnifiedServerState,
 ) -> RpcFromServer {
-    let required = if method == WS_METHOD_TERMINAL_OBSERVE {
-        AuthEnvironmentScope::TerminalRead
-    } else {
-        AuthEnvironmentScope::TerminalOperate
-    };
+    let required = AuthEnvironmentScope::TerminalOperate;
     if !session.has_scope(required) {
         return make_exit_auth_denied(request_id, required);
     }
 
     match method {
         WS_METHOD_TERMINAL_OPEN => {
-            let thread_id = payload
-                .get("threadId")
-                .and_then(Value::as_str)
-                .unwrap_or("default")
-                .to_owned();
-            let terminal_id = payload
-                .get("terminalId")
-                .and_then(Value::as_str)
-                .unwrap_or("default")
-                .to_owned();
-            let cwd = payload
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| state.base_dir.clone());
-            let cols = payload.get("cols").and_then(Value::as_u64).unwrap_or(80) as u16;
-            let rows = payload.get("rows").and_then(Value::as_u64).unwrap_or(24) as u16;
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-            let req = TerminalOpenRequest {
-                thread_id,
-                terminal_id,
-                command: shell,
-                args: Vec::new(),
-                cwd,
-                worktree_path: None,
-                env: BTreeMap::new(),
-                replace_env: false,
-                cols,
-                rows,
-                run_id: None,
+            let mut input = match serde_json::from_value(payload) {
+                Ok(input) => input,
+                Err(e) => return make_exit_tag(request_id, "TerminalError", &e.to_string()),
             };
-            match state.terminal.open(req).await {
+            match ws_terminal::open(state, &mut input).await {
                 Ok(meta) => {
                     make_exit_success(request_id, serde_json::to_value(meta).unwrap_or(Value::Null))
                 }
@@ -5750,7 +5782,7 @@ async fn dispatch_terminal_rpc(
                 Err(e) => make_exit_tag(request_id, "TerminalError", &e.to_string()),
             }
         }
-        WS_METHOD_TERMINAL_RESTART | WS_METHOD_TERMINAL_ATTACH | WS_METHOD_TERMINAL_OBSERVE => {
+        WS_METHOD_TERMINAL_RESTART => {
             let thread_id = payload.get("threadId").and_then(Value::as_str).unwrap_or("");
             let terminal_id = payload
                 .get("terminalId")
@@ -5836,13 +5868,10 @@ pub fn build_server_config_value(state: &UnifiedServerState) -> Value {
         "newProjectsRoot": state.base_dir.join("projects").to_string_lossy(),
         "serverTime": now_iso().as_str(),
     });
-    if let Some(policy) = &state.managed_policy_summary {
-        obj["managedPolicy"] = policy.clone();
+    if let Some(summary) = &state.managed_policy_summary {
+        obj["managedPolicy"] = summary.clone();
     } else if let Some(policy) = &state.managed_policy {
-        obj["managedPolicy"] = json!({
-            "organization": policy.organization,
-            "lockedSettings": [],
-        });
+        obj["managedPolicy"] = crate::systemd::summarize_managed_policy(policy);
     }
     if state.is_execution_runs_v1_enabled() {
         obj["executionRunsV1"] = Value::Bool(true);
@@ -6271,16 +6300,37 @@ fn new_wire_event_id(thread_id: &ThreadId, command_id: &CommandId) -> EventId {
     .expect("valid event id")
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitialMessage {
+    message_id: Option<MessageId>,
+    text: String,
+    attachments: Vec<ChatAttachment>,
+}
+
 /// Decodes wire `orchestration.dispatchCommand` JSON and commits atomically via [`EventSink`].
 async fn dispatch_wire_orchestration_command(
     state: &UnifiedServerState,
-    payload: Value,
-) -> Result<u64, (&'static str, String)> {
-    let cmd_type = payload
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or(("OrchestrationCommandError", "missing command type".to_owned()))?
-        .to_owned();
+    session: &AuthenticatedSession,
+    mut payload: Value,
+    launch: bool,
+) -> Result<CommandReceipt, (&'static str, String)> {
+    let cmd_type = if launch {
+        if payload["workspaceStrategy"]["type"] != "root" || payload["reuseExistingThread"] == true
+            || !payload["worktreePath"].is_null() || !payload["branch"].is_null()
+        {
+            return Err(("OrchestrationCommandError", "Expected a new project-root thread.".into()));
+        }
+        if payload.get("threadId").is_none() {
+            payload["threadId"] = json!(Uuid::new_v4().to_string());
+        }
+        "thread.create".to_owned()
+    } else {
+        payload.get("type").and_then(Value::as_str)
+            .ok_or(("OrchestrationCommandError", "missing command type".to_owned()))?
+            .to_owned()
+    };
+    let ceiling = state.runtime_ceiling(session.runtime_mode_ceiling);
     let command_id_raw = payload
         .get("commandId")
         .and_then(Value::as_str)
@@ -6296,7 +6346,10 @@ async fn dispatch_wire_orchestration_command(
         .map_err(|e| ("OrchestrationStorageError", e.to_string()))?
     {
         if receipt.status == CommandReceiptStatus::Accepted {
-            return Ok(receipt.result_sequence);
+            if launch && receipt.command_type != "thread.launch" {
+                return Err(("OrchestrationCommandError", "Command id already used.".into()));
+            }
+            return Ok(receipt);
         }
         return Err((
             "OrchestrationCommandRejectedError",
@@ -6359,7 +6412,9 @@ async fn dispatch_wire_orchestration_command(
                 .map(serde_json::from_value)
                 .transpose()
                 .map_err(|e| ("OrchestrationCommandError", e.to_string()))?
-                .unwrap_or(RuntimeMode::FullAccess);
+                .unwrap_or(ceiling);
+            state.admit_turn(runtime_mode, ceiling, model_selection.instance_id.as_str())
+                .map_err(|e| ("OrchestrationCommandError", e))?;
             let interaction_mode: ProviderInteractionMode = payload
                 .get("interactionMode")
                 .cloned()
@@ -6451,6 +6506,35 @@ async fn dispatch_wire_orchestration_command(
                 payload: serde_json::to_value(&thread)
                     .map_err(|e| ("OrchestrationCommandError", e.to_string()))?,
             };
+            let mut events = vec![event];
+            let mut effects = Vec::new();
+            if launch && let Some(message) = payload.get_mut("initialMessage") {
+                let message: InitialMessage = serde_json::from_value(message.take())
+                    .map_err(|e| ("OrchestrationCommandError", e.to_string()))?;
+                if message.text.trim().is_empty() && message.attachments.is_empty() {
+                    return Err(("OrchestrationCommandError", "message text or attachments required".into()));
+                }
+                let dispatch = decide(
+                    &ThreadDeciderState { thread: Some(thread), ..Default::default() },
+                    &DeciderContext::new(now.clone(), command_id.clone()),
+                    &OrchestrationCommand::MessageDispatch {
+                        thread_id: thread_id.clone(),
+                        run_id: ProtocolRunId::new(format!("run:{}", Uuid::new_v4()))
+                            .map_err(|e| ("OrchestrationCommandError", e.into()))?,
+                        message_id: message.message_id.unwrap_or_else(|| MessageId::new(Uuid::new_v4().to_string()).expect("uuid")),
+                        turn_item_id: TurnItemId::new(format!("item:{}", Uuid::new_v4()))
+                            .map_err(|e| ("OrchestrationCommandError", e.into()))?,
+                        text: message.text,
+                        attachments: message.attachments,
+                        requested_mode: DispatchMode::StartNew,
+                        generate_initial_title: payload["generateTitle"] == true,
+                        created_by,
+                        creation_source,
+                    },
+                ).map_err(|e| ("OrchestrationCommandError", e.to_string()))?;
+                events.extend(dispatch.events);
+                effects = dispatch.effects;
+            }
             let committed = state
                 .orchestration
                 .sink
@@ -6458,10 +6542,10 @@ async fn dispatch_wire_orchestration_command(
                     CommitCommandInput {
                         command_id,
                         thread_id,
-                        command_type: cmd_type,
+                        command_type: if launch { "thread.launch".into() } else { cmd_type },
                         accepted_at: now,
-                        events: vec![event],
-                        effects: Vec::new(),
+                        events,
+                        effects,
                         cancel_unsettled: None,
                         fork_run_ids: None,
                     },
@@ -6469,7 +6553,12 @@ async fn dispatch_wire_orchestration_command(
                 )
                 .await
                 .map_err(|e| ("OrchestrationSinkError", e.to_string()))?;
-            Ok(committed.receipt.result_sequence)
+            if launch && (committed.receipt.command_type != "thread.launch"
+                || committed.receipt.status != CommandReceiptStatus::Accepted)
+            {
+                return Err(("OrchestrationCommandError", "Command id already used.".into()));
+            }
+            Ok(committed.receipt)
         }
         "thread.pin" | "thread.unpin" => {
             let tid_for_read = thread_id.clone();
@@ -6533,7 +6622,7 @@ async fn dispatch_wire_orchestration_command(
                 )
                 .await
                 .map_err(|e| ("OrchestrationSinkError", e.to_string()))?;
-            Ok(committed.receipt.result_sequence)
+            Ok(committed.receipt)
         }
         "thread.archive" | "thread.unarchive" | "thread.unsettle" | "thread.unsnooze" => {
             let cmd = match cmd_type.as_str() {
@@ -6561,7 +6650,7 @@ async fn dispatch_wire_orchestration_command(
                 .dispatch_command(&ctx, &cmd, None)
                 .await
                 .map_err(|e| ("OrchestrationSinkError", e.to_string()))?;
-            Ok(committed.receipt.result_sequence)
+            Ok(committed.receipt)
         }
         "thread.stop" => {
             let expected_run_id = payload
@@ -6607,7 +6696,7 @@ async fn dispatch_wire_orchestration_command(
                 )
                 .await
                 .map_err(|e| ("OrchestrationSinkError", e.to_string()))?;
-            Ok(committed.receipt.result_sequence)
+            Ok(committed.receipt)
         }
         "message.dispatch" => {
             if thread_id_raw.starts_with("mcp:launch:") {
@@ -6683,6 +6772,15 @@ async fn dispatch_wire_orchestration_command(
                     "message text or attachments required".to_owned(),
                 ));
             }
+            if ceiling != RuntimeMode::FullAccess || state.allowed_drivers().is_some() {
+                let thread = state.orchestration.store.load_thread_projection(&thread_id).await
+                    .map_err(|e| ("OrchestrationStorageError", e.to_string()))?
+                    .ok_or(("OrchestrationThreadNotFoundError", "thread not found".into()))?.thread;
+                let instance = payload["modelSelection"]["instanceId"].as_str()
+                    .unwrap_or(thread.model_selection.instance_id.as_str());
+                state.admit_turn(thread.runtime_mode, ceiling, instance)
+                    .map_err(|e| ("OrchestrationCommandError", e))?;
+            }
             if let Some(ms_val) = payload.get("modelSelection").filter(|v| !v.is_null()) {
                 let model_selection: ModelSelection = serde_json::from_value(ms_val.clone())
                     .map_err(|e| ("OrchestrationCommandError", format!("invalid modelSelection: {e}")))?;
@@ -6733,7 +6831,7 @@ async fn dispatch_wire_orchestration_command(
                 )
                 .await
                 .map_err(|e| ("OrchestrationSinkError", e.to_string()))?;
-            Ok(committed.receipt.result_sequence)
+            Ok(committed.receipt)
         }
         other => Err((
             "OrchestrationCommandUnsupportedError",
@@ -7664,6 +7762,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn root_launch_commits_first_message_once_and_rechecks_policy_before_turn_start() {
+        let (_dir, mut state, session) = build_test_state(false);
+        let scratch = serde_json::to_value(dispatch_unary_rpc(
+            RpcRequestId::Number(1), WS_METHOD_PROJECTS_ENSURE_SCRATCH, json!({}), &session, &state,
+        ).await).unwrap();
+        let mut input = json!({
+            "commandId":"launch-one", "projectId":scratch["exit"]["value"]["projectId"],
+            "title":"First", "workspaceStrategy":{"type":"root"}, "generateTitle":true,
+            "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access",
+            "interactionMode":"default", "creationSource":"web",
+            "initialMessage":{"messageId":"m1","text":"First message","attachments":[]}
+        });
+        let launch = async |state: &UnifiedServerState, input: Value| {
+            serde_json::to_value(dispatch_unary_rpc(
+                RpcRequestId::Number(2), WS_METHOD_ORCHESTRATION_LAUNCH_THREAD, input, &session, state,
+            ).await).unwrap()["exit"].take()
+        };
+        let first = launch(&state, input.clone()).await;
+        assert_eq!(first["_tag"], "Success", "{first}");
+        let result = &first["value"];
+        assert_eq!(result["threadId"], result["projection"]["thread"]["id"]);
+        assert_eq!(result["projection"]["messages"][0]["text"], "First message");
+        assert_eq!(result["projection"]["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(launch(&state, input.clone()).await["value"], *result);
+        let tid = ThreadId::new(result["threadId"].as_str().unwrap()).unwrap();
+        let effects = state.orchestration.outbox.list_by_command_id(&CommandId::new("launch-one").unwrap()).await.unwrap();
+        let starts: Vec<_> = effects.iter().filter(|e| matches!(e.request, OrchestrationEffectRequest::ProviderTurnStart { .. })).collect();
+        assert_eq!(starts.len(), 1);
+
+        state.managed_policy = Some(Arc::new(serde_json::from_value(json!({
+            "schemaVersion":1, "organization":"Example",
+            "limits":{"maxRuntimeMode":"approval-required","providers":{"allowedDrivers":["codex"]}}
+        })).unwrap()));
+        input["commandId"] = json!("next-launch");
+        input["threadId"] = json!("next-thread");
+        input.as_object_mut().unwrap().remove("initialMessage");
+        assert_eq!(launch(&state, input.clone()).await["_tag"], "Failure");
+        input["type"] = json!("thread.create");
+        assert!(dispatch_wire_orchestration_command(&state, &session, input.clone(), false).await.is_err());
+        input.as_object_mut().unwrap().remove("runtimeMode");
+        input["modelSelection"]["instanceId"] = json!("claudeAgent");
+        assert_eq!(launch(&state, input.clone()).await["_tag"], "Failure");
+        input["modelSelection"]["instanceId"] = json!("codex");
+        let capped = launch(&state, input.clone()).await;
+        assert_eq!(capped["value"]["projection"]["thread"]["runtimeMode"], "approval-required", "{capped}");
+        input["commandId"] = json!("duplicate-thread");
+        input["title"] = json!("Replacement");
+        assert_eq!(launch(&state, input).await["_tag"], "Failure");
+        let blocked = json!({
+            "commandId":"dispatch-two", "threadId":tid, "type":"message.dispatch", "text":"Next",
+            "modelSelection":{"instanceId":"codex","model":"different"}
+        });
+        assert!(dispatch_wire_orchestration_command(&state, &session, blocked, false).await.is_err());
+        let projection = state.orchestration.store.load_thread_projection(&tid).await.unwrap().unwrap();
+        assert_eq!(projection.thread.model_selection.model.as_str(), "test");
+        assert_eq!(projection.messages.len(), 1);
+        let worker = UnifiedEffectExecutor { state, mcp_origin: String::new() };
+        let outcome = worker.execute(starts[0], CancellationToken::new()).await;
+        assert!(matches!(outcome, EffectExecutionOutcome::Failed { error } if error.contains("ceiling")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminal_attach_opens_streams_then_closes_and_observe_does_not_open() {
+        use canicode_protocol::rpc::TerminalAttachStreamEvent;
+        let (_dir, state, session) = build_test_state(false);
+        let input = json!({"threadId":"t","terminalId":"one","cwd":state.base_dir,"resume":true});
+        let subscribe = |method: &str| {
+            let (out, rx) = mpsc::channel(4);
+            let (ack, ack_rx) = mpsc::channel(1);
+            let (cancel, cancel_rx) = mpsc::channel(1);
+            let stream = tokio::spawn(run_stream_rpc(
+                RpcRequestId::Number(1), method.into(), input.clone(), session.clone(), state.clone(),
+                out, ack_rx, cancel_rx,
+            ));
+            (rx, ack, cancel, stream)
+        };
+        let (mut out, _ack, _cancel, observer) = subscribe(WS_METHOD_TERMINAL_OBSERVE);
+        let error: Value = serde_json::from_str(&out.recv().await.unwrap()).unwrap();
+        assert_eq!(error["exit"]["_tag"], "Failure");
+        observer.await.unwrap();
+        let (mut out, ack, _cancel, task) = subscribe(WS_METHOD_TERMINAL_ATTACH);
+        let snapshot = next_shell_chunk(&mut out).await;
+        serde_json::from_value::<TerminalAttachStreamEvent>(snapshot[0].clone()).unwrap();
+        assert_eq!(snapshot[0]["snapshot"]["status"], "running");
+        assert_eq!(snapshot[0]["snapshot"]["cwd"], json!(state.base_dir.canonicalize().unwrap()));
+        let (mut other, _ack, cancel, observer) = subscribe(WS_METHOD_TERMINAL_OBSERVE);
+        assert_eq!(next_shell_chunk(&mut other).await[0]["snapshot"]["terminalId"], "one");
+        cancel.send(()).await.unwrap();
+        observer.await.unwrap();
+        assert_eq!(state.terminal.metadata("t", "one").await.unwrap().viewer_count, 1);
+        state.terminal.write("t", "one", b"printf 'canicode-%s\\n' streamed\r").await.unwrap();
+        let mut output = String::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !output.contains("canicode-streamed") {
+                ack.send(()).await.unwrap();
+                for event in next_shell_chunk(&mut out).await.as_array().unwrap() {
+                    if let TerminalAttachStreamEvent::Output { data, .. } = serde_json::from_value(event.clone()).unwrap() {
+                        output.push_str(&data);
+                    }
+                }
+            }
+        }).await.unwrap();
+        state.terminal.close("t", "one").await.unwrap();
+        ack.send(()).await.unwrap();
+        assert_eq!(next_shell_chunk(&mut out).await[0]["type"], "closed");
+        task.await.unwrap();
+        state.terminal.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn snapshot_schema_version_replay_payloads_and_commissioning_match_bridge() {
         let (_dir, state, session) = build_test_state(false);
 
@@ -7815,9 +8024,11 @@ mod tests {
 
         dispatch_wire_orchestration_command(
             &state,
+            &session,
             json!({
                 "type": "thread.archive", "threadId": "parity-thread", "commandId": "archive"
             }),
+            false,
         )
         .await
         .unwrap();
@@ -7832,9 +8043,11 @@ mod tests {
         assert!(archived.threads.is_empty() && archived.archived_threads.is_empty());
         dispatch_wire_orchestration_command(
             &state,
+            &session,
             json!({
                 "type": "thread.unarchive", "threadId": "parity-thread", "commandId": "unarchive"
             }),
+            false,
         )
         .await
         .unwrap();

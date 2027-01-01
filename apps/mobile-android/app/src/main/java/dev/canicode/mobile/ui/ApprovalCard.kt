@@ -54,19 +54,22 @@ fun ApprovalCard(
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (request.options.isEmpty()) {
+            if (request.options.isEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onDecision(request.requestId, "accept") }) {
                         Text("Approve")
                     }
                     OutlinedButton(onClick = { onDecision(request.requestId, "decline") }) {
                         Text("Deny")
                     }
-                } else {
-                    request.options.take(3).forEach { opt ->
-                        Button(onClick = { onDecision(request.requestId, opt) }) {
-                            Text(opt)
-                        }
+                }
+            } else {
+                request.options.forEach { option ->
+                    if (option.warning.isNotBlank()) {
+                        Text(option.warning, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(onClick = { onDecision(request.requestId, option.decision) }) {
+                        Text(option.label)
                     }
                 }
             }

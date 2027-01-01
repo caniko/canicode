@@ -311,6 +311,16 @@ impl EventSink {
                     ));
                 }
 
+                if input.events.first().is_some_and(|event| event.event_type == "thread.created")
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ?1)",
+                        [input.thread_id.as_str()],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Err(DeciderError::ThreadAlreadyExists(input.thread_id.as_str().into()).into());
+                }
+
                 let stored_events =
                     append_events_in_tx(tx, Some(&input.command_id), &input.events)?;
                 for ev in &stored_events {

@@ -268,6 +268,9 @@ mod tests {
         let snap_fn = || TerminalSnapshotPayload {
             thread_id: "t".to_owned(),
             terminal_id: "1".to_owned(),
+            cwd: std::env::temp_dir(),
+            worktree_path: None,
+            pid: None,
             history: "latest-snapshot".to_owned(),
             cols: 80,
             rows: 24,

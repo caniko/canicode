@@ -290,10 +290,17 @@ private fun ReadyAppContent(
                                         if (reqId == terminalId) terminalController.onRemoteEvent(item)
                                     }
                                     threadStreamReqId -> {
-                                        withContext(Dispatchers.Main) {
-                                            selectedDetail?.takeIf { reqId == threadStreamReqId && it.environmentId == envId }?.let { cur ->
-                                                selectedDetail = ProjectionParser.applyThreadStreamValue(cur, item)
-                                            }
+                                        val snapshot = if (item.optString("kind") == "snapshot") item.toString() else null
+                                        val parsed = snapshot?.let { ProjectionParser.parseThreadDetailSnapshot(envId, it) }
+                                        val applied = withContext(Dispatchers.Main) {
+                                            val cur = selectedDetail ?: return@withContext false
+                                            if (reqId != threadStreamReqId || cur.environmentId != envId) return@withContext false
+                                            if (parsed != null && (parsed.threadId != cur.threadId || parsed.sequence < cur.sequence)) return@withContext false
+                                            selectedDetail = parsed ?: ProjectionParser.applyThreadStreamValue(cur, item)
+                                            true
+                                        }
+                                        if (applied && parsed != null) {
+                                            runCatching { repo.saveCachedThreadSnapshot(envId, parsed.threadId, snapshot) }
                                         }
                                     }
                                 }
@@ -442,18 +449,23 @@ private fun ReadyAppContent(
                 )
                 screen = AppScreen.DETAIL
                 activeConnection?.takeIf { thread.environmentId == activeEnvId }?.let { conn ->
+                    val subId = rpcIdCounter.getAndIncrement()
+                    threadStreamReqId = subId
                     scope.launch {
-                        withContext(Dispatchers.IO) { runCatching { conn.threadSnapshot(thread.id) } }
-                            .onSuccess { snap ->
-                                runCatching {
-                                    ProjectionParser.parseThreadDetailSnapshot(thread.environmentId, snap.json)
-                                }.onSuccess { parsed ->
-                                    if (activeConnection === conn && selectedDetail?.threadId == thread.id) selectedDetail = parsed
+                        val detail = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val json = conn.threadSnapshot(thread.id).json
+                                val parsed = ProjectionParser.parseThreadDetailSnapshot(thread.environmentId, json)
+                                require(parsed.threadId == thread.id)
+                                val current = selectedDetail
+                                if (current?.threadId != thread.id || current.environmentId != thread.environmentId || parsed.sequence >= current.sequence) {
+                                    runCatching { repo.saveCachedThreadSnapshot(thread.environmentId, thread.id, json) }
                                 }
-                            }
-                        if (screen != AppScreen.DETAIL || selectedDetail?.threadId != thread.id || activeConnection !== conn) return@launch
-                        val subId = rpcIdCounter.getAndIncrement()
-                        threadStreamReqId = subId
+                                parsed
+                            }.getOrNull()
+                        }
+                        if (threadStreamReqId != subId || activeConnection !== conn || selectedDetail?.threadId != thread.id) return@launch
+                        if (detail != null && detail.sequence >= (selectedDetail?.sequence ?: 0L)) selectedDetail = detail
                         val subFrame = ProjectionParser.buildRpcRequestFrame(
                             id = subId,
                             tag = "orchestration.subscribeThread",

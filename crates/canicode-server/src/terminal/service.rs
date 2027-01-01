@@ -277,6 +277,7 @@ struct ViewerState {
 struct ManagedTerminal {
     key: SessionKey,
     cwd: PathBuf,
+    worktree_path: Option<PathBuf>,
     cols: u16,
     rows: u16,
     pid: Option<u32>,
@@ -297,6 +298,9 @@ impl ManagedTerminal {
         TerminalSnapshotPayload {
             thread_id: self.key.thread_id.clone(),
             terminal_id: self.key.terminal_id.clone(),
+            cwd: self.cwd.clone(),
+            worktree_path: self.worktree_path.clone(),
+            pid: self.pid,
             history: self.history.snapshot(max_history_bytes),
             cols: self.cols,
             rows: self.rows,
@@ -472,8 +476,20 @@ impl TerminalService {
     /// Opens a new PTY session (or returns metadata if already running) after verifying the
     /// workspace/worktree with `WorkspaceAdmitter`.
     pub async fn open(&self, req: TerminalOpenRequest) -> Result<TerminalMetadata, TerminalError> {
+        self.open_for_project(req, None).await
+    }
+
+    pub(crate) async fn open_for_project(
+        &self,
+        req: TerminalOpenRequest,
+        project: Option<PathBuf>,
+    ) -> Result<TerminalMetadata, TerminalError> {
         Self::validate_dimensions(req.cols, req.rows)?;
-        let canonical_cwd = {
+        let canonical_cwd = if let Some(root) = project {
+            WorkspaceAdmitter::new()
+                .add_project_root(root)
+                .admit_terminal_cwd(&req.cwd, req.worktree_path.as_deref())?
+        } else {
             let admitter = self.inner.admitter.lock().await;
             admitter.admit_terminal_cwd(&req.cwd, req.worktree_path.as_deref())?
         };
@@ -608,6 +624,7 @@ impl TerminalService {
             .or_insert_with(|| ManagedTerminal {
                 key: key.clone(),
                 cwd: canonical_cwd.clone(),
+                worktree_path: None,
                 cols: req.cols,
                 rows: req.rows,
                 pid: Some(pid),
@@ -619,6 +636,7 @@ impl TerminalService {
                 viewers: HashMap::new(),
             });
         entry.cwd = canonical_cwd;
+        entry.worktree_path = req.worktree_path;
         entry.cols = req.cols;
         entry.rows = req.rows;
         entry.pid = Some(pid);
@@ -781,19 +799,20 @@ impl TerminalService {
             thread_id: thread_id.to_owned(),
             terminal_id: terminal_id.to_owned(),
         })?;
-        let (mode, max_history_bytes) = {
+        let mut resync = {
             let v = term
                 .viewers
                 .get(viewer_id)
                 .ok_or_else(|| TerminalError::ViewerNotFound(viewer_id.to_owned()))?;
-            (v.mode, v.max_history_bytes)
+            v.ack_window.needs_resync().then(|| term.snapshot_payload(v.mode, v.max_history_bytes))
         };
-        let snap_payload = term.snapshot_payload(mode, max_history_bytes);
         let viewer = term
             .viewers
             .get_mut(viewer_id)
             .ok_or_else(|| TerminalError::ViewerNotFound(viewer_id.to_owned()))?;
-        Ok(viewer.ack_window.drain_sendable(|| snap_payload.clone()))
+        Ok(viewer.ack_window.drain_sendable(|| {
+            resync.take().expect("drain requests one snapshot only on overflow")
+        }))
     }
 
     async fn ack_viewer_output(
@@ -950,6 +969,9 @@ impl TerminalService {
         let Some(mut term) = removed else {
             return Ok(());
         };
+        for viewer in term.viewers.values() {
+            viewer.wake.notify_one();
+        }
         if let Some(sink) = &self.inner.osc_sink {
             sink.clear_status(&format!("{thread_id}:{terminal_id}"));
         }
