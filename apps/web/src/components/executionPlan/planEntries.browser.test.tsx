@@ -29,8 +29,9 @@ const folder = {
   workspaceRoot: "/workspace",
 };
 const newThread = vi.fn();
-const showMenu = vi.fn(async (items: { id: string; label: string }[]) =>
-  items.find((item) => item.label === "Execution plans…")?.id ?? null,
+const showMenu = vi.fn(
+  async (items: { id: string; label: string }[]) =>
+    items.find((item) => item.label === "Execution plans…")?.id ?? null,
 );
 
 vi.mock(import("~/state/entities"), async (original) => ({
@@ -151,12 +152,14 @@ it("previews only completed assistant plan Markdown", async () => {
       ].map(({ id, text, streaming }) => (
         <AssistantTimelineRow
           key={id}
-          row={{
-            kind: "message",
-            id,
-            message: { id: MessageId.make(id), role: "assistant", text, streaming },
-            showAssistantMeta: false,
-          } as ComponentProps<typeof AssistantTimelineRow>["row"]}
+          row={
+            {
+              kind: "message",
+              id,
+              message: { id: MessageId.make(id), role: "assistant", text, streaming },
+              showAssistantMeta: false,
+            } as ComponentProps<typeof AssistantTimelineRow>["row"]
+          }
         />
       ))}
     </TimelineRowCtx>,

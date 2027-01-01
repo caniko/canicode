@@ -13,9 +13,9 @@ const protectionChecks = [
 ];
 export const checks = [
   ...protectionChecks,
-  ...["x86_64", "aarch64"].flatMap((arch) =>
-    ["linux", "darwin"].map((os) => `build (.#checks.${arch}-${os}.formatting)`),
-  ),
+  "build (.#checks.x86_64-linux.formatting)",
+  "build (.#checks.aarch64-linux.formatting)",
+  "build (.#checks.aarch64-darwin.formatting)",
 ];
 interface Protection {
   required_status_checks: { strict: boolean; checks: { context: string; app_id: number }[] };

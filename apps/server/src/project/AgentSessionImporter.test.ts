@@ -575,7 +575,10 @@ it.effect("re-import brings back a deleted import thread with its continued tran
           ...deletion,
           commandId,
           events: [
-            { ...deletion.events[0]!, id: EventId.make(`previously-rejected-event:${commandType}`) },
+            {
+              ...deletion.events[0]!,
+              id: EventId.make(`previously-rejected-event:${commandType}`),
+            },
           ],
         }),
       ).toMatchObject({

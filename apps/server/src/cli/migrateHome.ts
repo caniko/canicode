@@ -55,7 +55,10 @@ function expandTildeSync(raw: string, homeDirectory: string): string {
   return trimmed;
 }
 
-function readCodexSharedHomes(fromBase: string, homeDirectory: string): ReadonlyMap<string, string> {
+function readCodexSharedHomes(
+  fromBase: string,
+  homeDirectory: string,
+): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
   const defaultShared = NodePath.resolve(NodePath.join(homeDirectory, ".codex"));
   map.set("__default__", defaultShared);
@@ -196,9 +199,9 @@ function findManagedWorkspacesInSource(fromBase: string): ReadonlyArray<string> 
       db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
       const tables = new Set(
         (
-          db
-            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-            .all() as Array<{ readonly name?: unknown }>
+          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+            readonly name?: unknown;
+          }>
         )
           .map((row) => row.name)
           .filter((name): name is string => typeof name === "string"),
@@ -236,7 +239,11 @@ function findManagedWorkspacesInSource(fromBase: string): ReadonlyArray<string> 
           if (typeof row.workspace_root === "string") {
             checkCandidate(row.workspace_root);
           }
-          if (hasTrackedFolders && row.tracked_folders_json !== null && row.tracked_folders_json !== undefined) {
+          if (
+            hasTrackedFolders &&
+            row.tracked_folders_json !== null &&
+            row.tracked_folders_json !== undefined
+          ) {
             if (typeof row.tracked_folders_json !== "string") {
               throw new Error("Malformed projection_projects.tracked_folders_json value.");
             }

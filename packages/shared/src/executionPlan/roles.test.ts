@@ -213,11 +213,18 @@ it.each(["low", "medium", "high", "xhigh"])("preserves an unpinned %s review req
     defaults: [],
     projectDefault: { instanceId: omp, model: astra },
     catalog: [
-      { instanceId: omp, model: astra, optionDescriptors: [select("thinking", ...tiers)], reviewEfforts: tiers },
+      {
+        instanceId: omp,
+        model: astra,
+        optionDescriptors: [select("thinking", ...tiers)],
+        reviewEfforts: tiers,
+      },
     ],
   });
   expect(diagnostics).toEqual([]);
-  expect(routes.get(thread.id)?.review.selection.options).toEqual([{ id: "thinking", value: effort }]);
+  expect(routes.get(thread.id)?.review.selection.options).toEqual([
+    { id: "thinking", value: effort },
+  ]);
 });
 
 it("blocks a project model that cannot supply the preferred review effort", () => {

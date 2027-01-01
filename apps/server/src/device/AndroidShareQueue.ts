@@ -3,7 +3,6 @@ import * as Clock from "effect/Clock";
 import { SecureRandom } from "effect/crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 
@@ -16,7 +15,6 @@ import {
 import {
   AndroidShareDeviceUnavailableError,
   AndroidSharePolicyMismatchError,
-  AndroidShareQueueService,
   AndroidShareQueueStoreError,
   AndroidShareReservationConflictError,
   type AndroidShareCloseReason,
@@ -490,5 +488,3 @@ export const make = Effect.fn("AndroidShareQueue.make")(function* ({
     listQueue: (deviceId: DeviceId) => getSnapshot({ deviceId }).pipe(Effect.map((s) => s.queue)),
   };
 });
-
-export const layer = (options: Options) => Layer.effect(AndroidShareQueueService, make(options));

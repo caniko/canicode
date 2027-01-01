@@ -25,6 +25,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::storage::classifier::validated_runtime_indexes;
 use crate::storage::{
     CANONICAL_MANIFEST, ClassificationResult, LATEST_MIGRATION_ID, MIGRATION_REJECT_EXIT_CODE,
     MIGRATION_SCHEMA_SQL, MigrationRow, MigrationSchemaRow, SI1_FROZEN_SCHEMA_FINGERPRINT,
@@ -119,6 +120,46 @@ struct PreparedPlanStoredPayload {
     source_thread_id: Option<ThreadId>,
 }
 
+// CoreSink.expire emits SELECT child_key,state ORDER BY child_key. Require maps:
+// serde's derived struct decoder would also accept positional arrays.
+struct DeadlineChild(String);
+
+impl<'de> Deserialize<'de> for DeadlineChild {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChildVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ChildVisitor {
+            type Value = DeadlineChild;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a deadline child record")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Child {
+                    child_key: String,
+                    state: String,
+                }
+
+                let child = Child::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                match child.state.as_str() {
+                    "blocked" | "completed" | "cancelled" | "failed" => {
+                        Ok(DeadlineChild(child.child_key))
+                    }
+                    _ => Err(serde::de::Error::custom("invalid deadline state")),
+                }
+            }
+        }
+
+        deserializer.deserialize_map(ChildVisitor)
+    }
+}
+
 /// Runs the complete read-only database audit on `db_path`.
 pub fn audit_database(db_path: &Path) -> Result<AuditReport, AuditError> {
     if !db_path.exists() {
@@ -145,7 +186,13 @@ pub fn audit_database(db_path: &Path) -> Result<AuditReport, AuditError> {
         .map_err(|e| AuditError::ReadOnlyOpen(format!("failed to attach read-only DB: {e}")))?;
 
     // 1. Validate sqlite_schema objects, migration ledger, and exact SI 1 fingerprint.
-    let (mut schema_rows, schema_objects) = read_audited_schema(&harness)?;
+    let (mut schema_rows, mut schema_objects) = read_audited_schema(&harness)?;
+    let runtime_indexes = validated_runtime_indexes(&schema_rows)
+        .map_err(|rej| AuditError::SchemaMismatch(rej.message))?;
+    schema_rows.retain(|row| !runtime_indexes.contains(&row.name.as_str()));
+    schema_objects.retain(|obj| {
+        obj.object_type != "index" || !runtime_indexes.contains(&obj.name.as_str())
+    });
     // Validate the bridge view, but still scan rows in every extension table below.
     crate::execution_runs::schema::verify_and_project_v142(&mut schema_rows)
         .map_err(|rej| AuditError::SchemaMismatch(rej.message))?;
@@ -1204,7 +1251,23 @@ fn audit_single_row(
                 row_ordinal,
                 "payload_json",
             )?;
-            validate_generic_json(&raw, JsonKind::Object, table, row_ordinal, "payload_json")?;
+            if table == "core_event"
+                && get_required_text(row, col_idx["event_type"], table, row_ordinal, "event_type")?
+                    == "group.blocked"
+            {
+                let children: Vec<DeadlineChild> =
+                    decode_typed_json(&raw, table, row_ordinal, "payload_json", "deadline bundle")?;
+                if !children.is_sorted_by(|a, b| a.0 < b.0) {
+                    return Err(AuditError::MalformedRow {
+                        table: table.to_string(),
+                        row_ordinal,
+                        column: "payload_json".to_string(),
+                        reason: "deadline child keys not strictly increasing".to_string(),
+                    });
+                }
+            } else {
+                validate_generic_json(&raw, JsonKind::Object, table, row_ordinal, "payload_json")?;
+            }
             checked += 1;
         }
         "core_usage" => {

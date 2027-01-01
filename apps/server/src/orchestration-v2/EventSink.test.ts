@@ -191,8 +191,18 @@ it.effect.each(["rolled_back", "running", "completed", "waiting"] as const)(
 
 it.effect("only queues attachments released by settling a deleted source's merge-back", () =>
   Effect.gen(function* () {
-    const { sink, sql, now, timestamp, sourceId, targetId, earlierRunId, runId, transfer, planned } =
-      yield* mergeBackFixture();
+    const {
+      sink,
+      sql,
+      now,
+      timestamp,
+      sourceId,
+      targetId,
+      earlierRunId,
+      runId,
+      transfer,
+      planned,
+    } = yield* mergeBackFixture();
     assert.isTrue((yield* sink.commitCommand(planned)).committed);
     yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${timestamp}
       WHERE thread_id = ${sourceId}`;

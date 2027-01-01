@@ -8,7 +8,6 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -355,5 +354,3 @@ export const make = Effect.fnUntraced(function* (
 
   return AndroidShare.of({ policy, disabledReason, activeSession, advertisedState, serve, stop });
 });
-
-export const layer = Layer.effect(AndroidShare, make());

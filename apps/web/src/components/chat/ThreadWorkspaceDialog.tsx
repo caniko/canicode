@@ -285,7 +285,9 @@ function readRetainedAttempt(
   }
   if (target === undefined) return null;
   const destination =
-    target === "scratch" ? ({ type: "scratch" } as const) : ({ type: "project", projectId: target } as const);
+    target === "scratch"
+      ? ({ type: "scratch" } as const)
+      : ({ type: "project", projectId: target } as const);
   for (const ref of request.threads) {
     if (rpcFailedThreadIds.has(ref.threadId)) continue;
     const shell = shellById.get(ref.threadId);
@@ -387,15 +389,15 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
         ? new Set(attempt.failures.map((failure) => failure.threadId))
         : failedThreadIds;
     const skippedFailures = new Map(
-      attempt?.narrowsThreads
-        ? attempt.failures.map((failure) => [failure.threadId, failure])
-        : [],
+      attempt?.narrowsThreads ? attempt.failures.map((failure) => [failure.threadId, failure]) : [],
     );
     const nextRpcFailedThreadIds = new Set<ThreadId>();
     const eligibleNow = [];
     for (const thread of appAtomRegistry.get(requestedThreadShellsAtom(request))) {
       if (submitThreadIds && !submitThreadIds.has(thread.id)) continue;
-      const retainedFailure = readFailedThreadWorkspaceMove(scopeThreadRef(environmentId, thread.id));
+      const retainedFailure = readFailedThreadWorkspaceMove(
+        scopeThreadRef(environmentId, thread.id),
+      );
       const rpcFailed =
         (isRetry && attempt.rpcFailedThreadIds.has(thread.id)) ||
         (isAllowedDialogTarget(request, choice) && retainedFailure?.target === choice);

@@ -282,18 +282,24 @@ pub fn check_database_history_readonly(path: &Path) -> Result<AcceptedHistory, M
     }
 }
 
+fn read_bridge_schema(conn: &Connection) -> Result<Vec<MigrationSchemaRow>, MigrationError> {
+    let mut schema = read_schema_snapshot(conn)?;
+    crate::execution_runs::schema::verify_and_project_v142(&mut schema)
+        .map_err(MigrationError::Rejected)?;
+    Ok(schema)
+}
+
 fn startup_history(
     conn: &Connection,
 ) -> Result<(Vec<MigrationRow>, Vec<MigrationSchemaRow>), MigrationError> {
-    let unreadable = |_| {
-        MigrationError::Rejected(MigrationRejection::new(
+    let unreadable = |err| match err {
+        MigrationError::Rejected(_) => err,
+        _ => MigrationError::Rejected(MigrationRejection::new(
             RejectionKind::RejectedUnknown,
             "Could not read the database to confirm its migration history.",
-        ))
+        )),
     };
-    let mut schema = read_schema_snapshot(conn).map_err(unreadable)?;
-    crate::execution_runs::schema::verify_and_project_v142(&mut schema)
-        .map_err(MigrationError::Rejected)?;
+    let schema = read_bridge_schema(conn).map_err(unreadable)?;
     let recorded = read_recorded_migrations(conn, &schema).map_err(unreadable)?;
     Ok((recorded, schema))
 }
@@ -349,7 +355,7 @@ pub fn converge_database(conn: &mut Connection) -> Result<Vec<(i64, String)>, Mi
         applied.push((id, name.to_string()));
     }
 
-    let final_schema = read_schema_snapshot(conn)?;
+    let final_schema = read_bridge_schema(conn)?;
     verify_si1_option_b_parity(&final_schema).map_err(MigrationError::Rejected)?;
     Ok(applied)
 }
@@ -810,7 +816,7 @@ fn apply_142_canicode_compatibility(tx: &rusqlite::Transaction<'_>) -> Result<()
         has_runs: tail.iter().any(|(id, _)| *id == 140),
     };
 
-    let schema = read_schema_snapshot(tx)?;
+    let schema = read_bridge_schema(tx)?;
     if let Some(problem) = migration_schema_problem(&schema, &incoming) {
         return Err(MigrationError::Rejected(problem));
     }
@@ -902,7 +908,7 @@ fn apply_142_canicode_compatibility(tx: &rusqlite::Transaction<'_>) -> Result<()
         source,
     })?;
 
-    let after_schema = read_schema_snapshot(tx)?;
+    let after_schema = read_bridge_schema(tx)?;
     let after_history = SchemaHistory {
         latest_id: 142,
         ..incoming

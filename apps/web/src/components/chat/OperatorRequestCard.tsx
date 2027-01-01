@@ -360,7 +360,8 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
                         }
                         onClick={() =>
                           void submit({
-                            status: bankedReset && action.id === "not-now" ? "declined" : "submitted",
+                            status:
+                              bankedReset && action.id === "not-now" ? "declined" : "submitted",
                             actionId: action.id,
                             ...(action.payload && { answers: action.payload }),
                           })
@@ -388,123 +389,127 @@ function RequestCard({ environmentId, request, context, local = true }: CardProp
               </fieldset>
             </form>
           )}
-          {!bankedReset && <div className="flex flex-wrap items-center gap-2">
-            {inlineForm && (
-              <Button type="submit" form={formId} size="sm" disabled={!canAnswer || busy}>
-                {gt`Submit`}
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!canAnswer || busy}
-              onClick={() =>
-                void submit({
-                  status: "declined",
-                  ...(inlineForm?.allowFreeformNote && note.trim() ? { note } : {}),
-                })
-              }
-            >{gt`Decline`}</Button>
-            {surfaces?.previewAvailable && (
+          {!bankedReset && (
+            <div className="flex flex-wrap items-center gap-2">
+              {inlineForm && (
+                <Button type="submit" form={formId} size="sm" disabled={!canAnswer || busy}>
+                  {gt`Submit`}
+                </Button>
+              )}
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!canGetPreviewUrl || busy}
-                onClick={() => {
-                  // The preview RPC returns a tokenized server-loopback URL, not a proxied route.
-                  const requireSameDevice = async () => {
-                    if ((await window.desktopBridge?.getHostEnvironmentId?.()) !== environmentId) {
-                      throw new Error(
-                        gt`The interactive preview is not reachable from your browser.`,
-                      );
-                    }
-                  };
-                  if (externalPreview !== undefined) {
-                    setExternalPreview(undefined);
-                    void run(
-                      async () => {
-                        await requireSameDevice();
-                        try {
-                          await ensureLocalApi().shell.openExternal(externalPreview);
-                        } catch {
-                          throw new Error(gt`Could not open the preview in your browser.`);
-                        }
-                      },
-                      gt`Could not open the preview in your browser.`,
-                    );
-                    return;
-                  }
-                  void run(
-                    async () => {
-                      await requireSameDevice();
-                      const preview = await getPreviewUrl({ environmentId, input: target });
-                      if (preview._tag === "Failure") {
-                        throw new Error(gt`Could not load the interactive preview.`);
-                      }
-                      if (preview.value === null) {
-                        throw new Error(gt`The interactive preview is no longer available.`);
-                      }
-                      if (!isWebUrl(preview.value)) {
-                        throw new Error(
-                          gt`The interactive preview is not reachable from your browser.`,
-                        );
-                      }
-                      setExternalPreview(preview.value);
-                    },
-                    gt`Could not load the interactive preview.`,
-                  );
-                }}
-              >
-                {externalPreview === undefined
-                  ? gt`Prepare interactive preview`
-                  : gt`Open preview in browser`}
-              </Button>
-            )}
-            {surfaces?.desktopAction &&
-              window.desktopBridge &&
-              environmentId === primaryEnvironmentId && (
+                disabled={!canAnswer || busy}
+                onClick={() =>
+                  void submit({
+                    status: "declined",
+                    ...(inlineForm?.allowFreeformNote && note.trim() ? { note } : {}),
+                  })
+                }
+              >{gt`Decline`}</Button>
+              {surfaces?.previewAvailable && (
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!canLaunch || busy}
-                  onClick={() =>
+                  disabled={!canGetPreviewUrl || busy}
+                  onClick={() => {
+                    // The preview RPC returns a tokenized server-loopback URL, not a proxied route.
+                    const requireSameDevice = async () => {
+                      if (
+                        (await window.desktopBridge?.getHostEnvironmentId?.()) !== environmentId
+                      ) {
+                        throw new Error(
+                          gt`The interactive preview is not reachable from your browser.`,
+                        );
+                      }
+                    };
+                    if (externalPreview !== undefined) {
+                      setExternalPreview(undefined);
+                      void run(
+                        async () => {
+                          await requireSameDevice();
+                          try {
+                            await ensureLocalApi().shell.openExternal(externalPreview);
+                          } catch {
+                            throw new Error(gt`Could not open the preview in your browser.`);
+                          }
+                        },
+                        gt`Could not open the preview in your browser.`,
+                      );
+                      return;
+                    }
                     void run(
                       async () => {
-                        const result = await launch({ environmentId, input: target });
-                        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                        if (!result.value.ok)
+                        await requireSameDevice();
+                        const preview = await getPreviewUrl({ environmentId, input: target });
+                        if (preview._tag === "Failure") {
+                          throw new Error(gt`Could not load the interactive preview.`);
+                        }
+                        if (preview.value === null) {
+                          throw new Error(gt`The interactive preview is no longer available.`);
+                        }
+                        if (!isWebUrl(preview.value)) {
                           throw new Error(
-                            result.value.message ?? gt`Vagrant Desktop could not be launched.`,
+                            gt`The interactive preview is not reachable from your browser.`,
                           );
-                        setFeedback(result.value.message ?? gt`Vagrant Desktop opened.`);
+                        }
+                        setExternalPreview(preview.value);
                       },
-                      gt`Vagrant Desktop could not be launched.`,
-                    )
-                  }
+                      gt`Could not load the interactive preview.`,
+                    );
+                  }}
                 >
-                  {surfaces.desktopAction.label ?? gt`Open in Vagrant Desktop`}
+                  {externalPreview === undefined
+                    ? gt`Prepare interactive preview`
+                    : gt`Open preview in browser`}
                 </Button>
               )}
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost-muted"
-              disabled={!canCancel || busy}
-              onClick={() =>
-                void run(
-                  async () => {
-                    const result = await cancel({ environmentId, input: target });
-                    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                    setResolved(result.value);
-                  },
-                  gt`Could not cancel the operator request.`,
-                )
-              }
-            >{gt`Cancel request`}</Button>
-          </div>}
+              {surfaces?.desktopAction &&
+                window.desktopBridge &&
+                environmentId === primaryEnvironmentId && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!canLaunch || busy}
+                    onClick={() =>
+                      void run(
+                        async () => {
+                          const result = await launch({ environmentId, input: target });
+                          if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                          if (!result.value.ok)
+                            throw new Error(
+                              result.value.message ?? gt`Vagrant Desktop could not be launched.`,
+                            );
+                          setFeedback(result.value.message ?? gt`Vagrant Desktop opened.`);
+                        },
+                        gt`Vagrant Desktop could not be launched.`,
+                      )
+                    }
+                  >
+                    {surfaces.desktopAction.label ?? gt`Open in Vagrant Desktop`}
+                  </Button>
+                )}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost-muted"
+                disabled={!canCancel || busy}
+                onClick={() =>
+                  void run(
+                    async () => {
+                      const result = await cancel({ environmentId, input: target });
+                      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                      setResolved(result.value);
+                    },
+                    gt`Could not cancel the operator request.`,
+                  )
+                }
+              >{gt`Cancel request`}</Button>
+            </div>
+          )}
           {cliCommand && (
             <div className="flex items-center gap-2">
               <code className="rounded bg-muted px-2 py-1 text-xs break-all">{cliCommand}</code>

@@ -133,7 +133,11 @@ function basenameOf(rawPath: string | undefined): string | undefined {
 
 function repoTailOf(repositoryKey: string | undefined): string | undefined {
   if (!repositoryKey) return undefined;
-  const last = repositoryKey.split("/").at(-1)?.replace(/\.git$/i, "").trim();
+  const last = repositoryKey
+    .split("/")
+    .at(-1)
+    ?.replace(/\.git$/i, "")
+    .trim();
   return last && last.length > 0 ? last : undefined;
 }
 
@@ -142,7 +146,9 @@ export function resolveFleetixProjectKey(
   project: FleetixProjectDescriptor,
   hostProjects: Readonly<Record<string, unknown>> | undefined,
   projectMap: ReadonlyMap<string, string>,
-): { readonly ok: true; readonly project: string | undefined } | { readonly ok: false; readonly reason: string } {
+):
+  | { readonly ok: true; readonly project: string | undefined }
+  | { readonly ok: false; readonly reason: string } {
   const folder = basenameOf(project.workspaceRoot);
   const repoTail = repoTailOf(project.repositoryKey);
   const normalizedTitle = project.title?.trim().toLowerCase();

@@ -4837,11 +4837,17 @@ describe("OrchestratorMcpService provider resolution", () => {
                 "neon-4 medium",
               ]) {
                 const result = yield* service.capabilities(scope, { search });
-                assert.deepEqual(result.providers.flatMap((p) => p.models), [neonModel]);
+                assert.deepEqual(
+                  result.providers.flatMap((p) => p.models),
+                  [neonModel],
+                );
               }
               for (const search of ["neon-5", "other-neon-4", "neon-4 max"]) {
                 const result = yield* service.capabilities(scope, { search });
-                assert.deepEqual(result.providers.flatMap((p) => p.models), []);
+                assert.deepEqual(
+                  result.providers.flatMap((p) => p.models),
+                  [],
+                );
               }
               for (const invalid of [
                 { writeScope: { ...readOnly, paths: ["src"] } },

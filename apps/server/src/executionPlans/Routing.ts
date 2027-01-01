@@ -238,7 +238,8 @@ const make = Effect.gen(function* () {
         const option = reasoningOption(driver, model);
         if (!option?.options.length) continue;
         // The scoped launcher also enforces read-only mounts and wins for its exact model.
-        const profile: ReviewerProfile | undefined = scoped?.model === model.slug ? scoped : readOnly;
+        const profile: ReviewerProfile | undefined =
+          scoped?.model === model.slug ? scoped : readOnly;
         const isolatedEfforts = !requireIsolation
           ? undefined
           : profile?.model === model.slug && !profile.readOnlyDisabled

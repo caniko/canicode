@@ -55,6 +55,31 @@ const SEARCH_TABLE: &str = "orchestration_v2_message_search";
 const SHELL_INDEX: &str = "orchestration_v2_projection_threads_active_shell_idx";
 const OPERATOR_INDEX: &str = "orchestration_v2_projection_turn_items_operator_request_idx";
 
+// ServerActivity.ensureIndexes runs outside the ledger. These are normalized stored
+// definitions, including the fallback for unreadable handoffs.
+const NODE_RUNTIME_INDEXES: [(&str, &str, &str); 3] = [
+    (
+        "scheduled_tasks_busy_idx",
+        "scheduled_tasks",
+        "( task_id ) where enabled = 1 or last_run_status = 'running' \
+         or pending_outcome_message_id is not null",
+    ),
+    (
+        "orchestration_v2_projection_threads_pending_handoff_idx",
+        "orchestration_v2_projection_threads",
+        "( thread_id ) where deleted_at is null and case when json_valid ( payload_json ) \
+         then json_extract ( payload_json , '$.handoff.state' ) in ( 'pending' , 'departing' ) \
+         else 1 end",
+    ),
+    (
+        "orchestration_v2_projection_provider_threads_invalid_json_idx",
+        "orchestration_v2_projection_provider_threads",
+        "( thread_id ) where not json_valid ( payload_json )",
+    ),
+];
+
+const MIGRATION_LEDGER_DIGEST: &str =
+    "60c6986048b88c8cab225c8b1790b013acbdb21e2bc48ce85db276b0ee951ab2";
 const WEB_PUSH_DIGEST: &str = "eae7647a0d79cb89554068eaa0584363e5267dbad386f7a336566ba2d62e7011";
 const PATCHED_JOURNAL_133_DIGEST: &str =
     "458ea40e1631811e98763e15a379fa806828307eb0fa061c3bfeef6705edd031";
@@ -205,7 +230,7 @@ pub const CANONICAL_MANIFEST: [(i64, &str); 142] = [
     (142, "CanicodeCompatibility"),
 ];
 
-const SERVER_TABLE_PREFIXES: [&str; 27] = [
+const SERVER_TABLE_PREFIXES: [&str; 28] = [
     "agent_",
     "android_",
     "auth_",
@@ -216,6 +241,7 @@ const SERVER_TABLE_PREFIXES: [&str; 27] = [
     "deleted_",
     "execution_",
     "fleetix_",
+    "idx_",
     "issue_",
     "layout_",
     "mcp_",
@@ -228,18 +254,22 @@ const SERVER_TABLE_PREFIXES: [&str; 27] = [
     "provider_",
     "pull_",
     "purged_",
+    "run_ext_",
     "scheduled_",
     "task_",
     "web_",
     "workflow_",
-    "effect_sql_", // never in serverTable in TS; handled explicitly below
 ];
 
-fn is_server_table(table_name: &str) -> bool {
-    // Exact match for TS `serverTable` regex (excludes `effect_sql_`).
-    SERVER_TABLE_PREFIXES[..26]
-        .iter()
-        .any(|prefix| table_name.starts_with(prefix))
+fn is_server_object(row: &MigrationSchemaRow) -> bool {
+    // SQLite resolves names case-insensitively. An offline table must not occupy
+    // a name a later migration will need, even with different casing.
+    row.name != row.table_name
+        || SERVER_TABLE_PREFIXES.iter().any(|prefix| {
+            row.table_name
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -383,6 +413,34 @@ fn normalize_sql_into(sql: &str, out: &mut String) {
             i += ch.len_utf8();
         }
     }
+}
+
+pub(crate) fn validated_runtime_indexes(
+    schema: &[MigrationSchemaRow],
+) -> Result<Vec<&'static str>, MigrationRejection> {
+    let mut validated = Vec::new();
+    for row in schema {
+        let Some(&(name, table, definition)) = NODE_RUNTIME_INDEXES
+            .iter()
+            .find(|(name, _, _)| row.name.eq_ignore_ascii_case(name))
+        else {
+            continue;
+        };
+        let mut sql = String::new();
+        normalize_sql_into(&row.sql, &mut sql);
+        if row.name != name
+            || row.table_name != table
+            || validated.contains(&name)
+            || sql != format!("create index {name} on {table} {definition}")
+        {
+            return Err(MigrationRejection::new(
+                RejectionKind::RejectedConflict,
+                format!("Conflicting runtime index {name}."),
+            ));
+        }
+        validated.push(name);
+    }
+    Ok(validated)
 }
 
 #[inline]
@@ -680,13 +738,31 @@ pub fn migration_schema_problem(
             ));
         }
     }
-    objects.remove("effect_sql_migrations");
+    let ledger = objects.remove("effect_sql_migrations");
 
     if history.latest_id == 0 && !objects.is_empty() {
         return Some(MigrationRejection::new(
             RejectionKind::RejectedConflict,
             "Existing schema without migration history.",
         ));
+    }
+
+    if history.latest_id >= MIN_RUST_UPGRADE_MIGRATION_ID {
+        if ledger.is_none_or(|row| {
+            migration_schema_fingerprint(std::slice::from_ref(row)) != MIGRATION_LEDGER_DIGEST
+        }) {
+            return Some(MigrationRejection::new(
+                RejectionKind::RejectedConflict,
+                "Conflicting migration ledger schema.",
+            ));
+        }
+        let indexes = match validated_runtime_indexes(schema) {
+            Ok(indexes) => indexes,
+            Err(rejection) => return Some(rejection),
+        };
+        for name in indexes {
+            objects.remove(name);
+        }
     }
 
     let complete = history.latest_id >= 142;
@@ -805,7 +881,7 @@ pub fn migration_schema_problem(
         // `objects` is a BTreeMap keyed by `name`, so iteration is in `sqlite_schema.name` order.
         let base: Vec<MigrationSchemaRow> = objects
             .values()
-            .filter(|row| is_server_table(&row.table_name))
+            .filter(|row| is_server_object(row))
             .map(|row| (*row).clone())
             .collect();
         if base.len() < expected_count {
@@ -912,11 +988,11 @@ pub fn verify_si1_option_b_parity(schema: &[MigrationSchemaRow]) -> Result<(), M
         }
     }
 
-    // Check server-owned objects match SI 1's exact schema fingerprint when no unrelated tables exist,
-    // and check the full fingerprint directly when schema has only canonical objects.
+    let runtime_indexes = validated_runtime_indexes(schema)?;
     let server_schema: Vec<MigrationSchemaRow> = schema
         .iter()
-        .filter(|row| row.name == "effect_sql_migrations" || is_server_table(&row.table_name))
+        .filter(|row| !runtime_indexes.contains(&row.name.as_str()))
+        .filter(|row| row.name == "effect_sql_migrations" || is_server_object(row))
         .cloned()
         .collect();
     let actual_fp = migration_schema_fingerprint(&server_schema);

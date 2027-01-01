@@ -195,6 +195,12 @@ export default defineConfig({
       "apps/mobile/android/**",
       "apps/mobile/ios/**",
       "apps/mobile/uniwind-types.d.ts",
+      // Imported, generated, or byte-pinned content stays owned by its source.
+      "vendor/**",
+      "crates/canicode-gpui/tests/fixtures/**",
+      "crates/canicode-protocol/tests/fixtures/**",
+      "packages/contracts/contract-snapshot.v0.1.14.json",
+      "nix/android-gradle-mitm-deps.json",
       // Vendored and generated C.
       "apps/mobile/modules/t3-highlights/Vendor/**",
       "apps/mobile/modules/t3-highlights/cpp/generated/**",

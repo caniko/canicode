@@ -130,8 +130,13 @@ mod tests {
                 .tempdir()
                 .unwrap();
             let root = tmp.path().join("repo");
-            std::fs::create_dir_all(&root).unwrap();
-            let git = ExecutionGit::new(&root);
+            let base_sha = Self::init_repo(&root, &tmp).await;
+            Self { _tmp: tmp, root, base_sha }
+        }
+
+        async fn init_repo(root: &std::path::Path, tmp: &TempDir) -> String {
+            std::fs::create_dir_all(root).unwrap();
+            let git = ExecutionGit::new(root);
             git.run(["init", "-q", "-b", "main"]).await.unwrap();
             git.run(["config", "--local", "user.name", "Canicode Fixture"])
                 .await
@@ -164,12 +169,7 @@ mod tests {
             git.run(["commit", "-q", "-m", "Initial commit"])
                 .await
                 .unwrap();
-            let base_sha = git.run(["rev-parse", "HEAD"]).await.unwrap().trim().to_owned();
-            Self {
-                _tmp: tmp,
-                root,
-                base_sha,
-            }
+            git.run(["rev-parse", "HEAD"]).await.unwrap().trim().to_owned()
         }
 
         fn git(&self) -> ExecutionGit {
@@ -1296,6 +1296,216 @@ End-of-Cycle Review: One fresh-context reviewer configured to run openai-codex/g
             .unwrap();
     }
 
+    async fn repository_case(
+        fx: &GitFixture,
+        workspace: &std::path::Path,
+        declarations: &str,
+    ) -> (ExecutionRunScheduler, ExecutionRunsStartInput) {
+        let md = three_node_plan_markdown().replacen(
+            "## Section A",
+            &format!("## Repositories\n{declarations}\n## Section A"),
+            1,
+        );
+        let (scheduler, start) = prepared_case(
+            workspace.to_owned(),
+            md,
+            scheduler_storage(),
+            Arc::new(SiblingWorker::new(fx, None)),
+            reviewer(false),
+            1,
+        )
+        .await;
+        let scheduler = scheduler
+            .with_worktree_root(fx._tmp.path().join("nodes"))
+            .with_auto_drive(false);
+        (scheduler, start)
+    }
+
+    async fn first_checkouts(
+        scheduler: ExecutionRunScheduler,
+        run: ExecutionRun,
+    ) -> BTreeMap<String, String> {
+        tokio::spawn(async move {
+            let thread = PlanThreadId::new("T1").unwrap();
+            let mut after = scheduler
+                .execute_node(&run.project_id, &run.id, &thread, 1)
+                .await
+                .unwrap();
+            let node = after.nodes.remove(&thread).unwrap();
+            assert_eq!(node.node.status, ExecutionNodeStatus::Passed);
+            node.repo_worktrees
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn scheduler_e2e_immutable_root_sha_plain_folder() {
+        let fx = GitFixture::new().await;
+        let parent = fx._tmp.path();
+        let other = parent.join("alpha");
+        GitFixture::init_repo(&other, &fx._tmp).await;
+        let alpha = ExecutionGit::new(&other);
+        alpha
+            .run(["commit", "--allow-empty", "-qm", "alpha"])
+            .await
+            .unwrap();
+        let alpha_sha = alpha.run(["rev-parse", "HEAD"]).await.unwrap();
+        assert_ne!(alpha_sha.trim(), fx.base_sha);
+
+        let declarations = format!("- beta: {}\n- alpha: {}", fx.root.display(), other.display());
+        let (scheduler, mut start) = repository_case(&fx, parent, &declarations).await;
+        start.base_branch_ref = GitRefName::new("not-a-child-branch").unwrap();
+        let run = scheduler.start(start).await.unwrap().run;
+        let beta = fx.git();
+        for git in [&beta, &alpha] {
+            git.run(["commit", "--allow-empty", "-qm", "advance"])
+                .await
+                .unwrap();
+        }
+        let saved = scheduler.repository().get_stored_inputs(&run.id).await.unwrap().unwrap();
+        assert_eq!(saved.record.root_sha.as_str(), fx.base_sha);
+        assert_eq!(saved.root_shas["beta"].as_str(), fx.base_sha);
+        assert_eq!(saved.root_shas["alpha"].as_str(), alpha_sha.trim());
+
+        let trees = first_checkouts(scheduler, run).await;
+        for (id, git) in [("beta", beta), ("alpha", alpha)] {
+            let pinned = saved.root_shas[id].as_str();
+            let checkout = ExecutionGit::new(&trees[id]);
+            assert_ne!(git.run(["rev-parse", "HEAD"]).await.unwrap().trim(), pinned);
+            assert_eq!(checkout.run(["rev-parse", "HEAD"]).await.unwrap().trim(), pinned);
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduler_e2e_immutable_root_sha_explicit_workspace() {
+        let fx = GitFixture::new().await;
+        let tip = fx.branch_commit("other", "other", "not main").await;
+        let declarations = format!("- workspace: {}", fx.root.display());
+        let (scheduler, start) = repository_case(&fx, &fx.root, &declarations).await;
+        let repo = scheduler.repository();
+        let epoch = repo.storage().write_epoch();
+        let mut missing = start.clone();
+        missing.base_branch_ref = GitRefName::new("missing").unwrap();
+        assert!(matches!(scheduler.start(missing).await, Err(SchedulerError::BaseRef(_))));
+        assert_eq!(repo.storage().write_epoch(), epoch);
+
+        let run = scheduler.start(start).await.unwrap().run;
+        fx.git().run(["branch", "-f", "main", &tip]).await.unwrap();
+        let saved = repo.get_stored_inputs(&run.id).await.unwrap().unwrap();
+        assert!(saved.record.compiled.repositories.is_empty() && saved.root_shas.is_empty());
+        assert_eq!(saved.record.root_sha.as_str(), fx.base_sha);
+        let trees = first_checkouts(scheduler, run).await;
+        let checkout = ExecutionGit::new(&trees["workspace"]);
+        assert_eq!(checkout.run(["rev-parse", "HEAD"]).await.unwrap().trim(), fx.base_sha);
+    }
+
+    #[tokio::test]
+    async fn scheduler_e2e_immutable_root_sha_read_only_project() {
+        let fx = GitFixture::new().await;
+        let project = fx._tmp.path().join("docs");
+        let main = GitFixture::init_repo(&project, &fx._tmp).await;
+        let app = fx.branch_commit("work", "change", "app").await;
+        let declarations = format!(
+            "- app: {}\n- docs: {} (read-only)",
+            fx.root.display(),
+            project.display()
+        );
+        let (scheduler, start) = repository_case(&fx, &project, &declarations).await;
+        let storage = scheduler.repository().storage();
+        let epoch = storage.write_epoch();
+        assert!(scheduler.start(start.clone()).await.is_err());
+        assert_eq!(storage.write_epoch(), epoch);
+
+        let tracked = serde_json::json!([{ "name": "app", "path": fx.root }]).to_string();
+        let workspace = project.to_str().unwrap().to_owned();
+        let id = start.project_id.clone();
+        storage
+            .write(move |conn| -> Result<_, crate::storage::StorageError> {
+                conn.execute(
+                    "INSERT INTO projection_projects
+                        (project_id, title, workspace_root, scripts_json, created_at, updated_at, tracked_folders_json)
+                     VALUES (?1, 'Docs', ?2, '[]', '2026-01-01', '2026-01-01', ?3)",
+                    [id.as_str(), &workspace, &tracked],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let run = scheduler.start(start).await.unwrap().run;
+        let saved = scheduler.repository().get_stored_inputs(&run.id).await.unwrap().unwrap();
+        assert_eq!(saved.record.root_sha.as_str(), main);
+        assert_eq!(saved.root_shas["docs"].as_str(), main);
+        assert_eq!(saved.root_shas["app"].as_str(), app);
+
+        std::fs::write(project.join("protected"), "advanced").unwrap();
+        ExecutionGit::new(&project)
+            .run(["commit", "-qam", "advance docs"])
+            .await
+            .unwrap();
+        let trees = first_checkouts(scheduler, run).await;
+        let snapshot = PathBuf::from(&trees["docs"]).join("protected");
+        assert_eq!(std::fs::read_to_string(snapshot).unwrap(), "base\n");
+    }
+
+    #[tokio::test]
+    async fn scheduler_rejects_another_registered_worktrees_gitfile() {
+        let fx = GitFixture::new().await;
+        let parent = fx._tmp.path();
+        let a = parent.join("a");
+        let b = parent.join("b");
+        let other = fx.branch_commit("other", "other", "different HEAD").await;
+        for (root, sha) in [(&a, &other), (&b, &fx.base_sha)] {
+            fx.git()
+                .run(["worktree", "add", "--detach", root.to_str().unwrap(), sha])
+                .await
+                .unwrap();
+        }
+        let (scheduler, start) = repository_case(&fx, parent, &format!("- b: {}", b.display())).await;
+        let gitfile = b.join(".git");
+        let original = std::fs::read(&gitfile).unwrap();
+        std::fs::copy(a.join(".git"), &gitfile).unwrap();
+        let repo = scheduler.repository();
+        let epoch = repo.storage().write_epoch();
+        assert!(scheduler.start(start.clone()).await.is_err());
+        assert_eq!(repo.storage().write_epoch(), epoch);
+
+        std::fs::write(gitfile, original).unwrap();
+        let run = scheduler.start(start).await.unwrap().run;
+        let saved = repo.get_stored_inputs(&run.id).await.unwrap().unwrap();
+        assert_eq!(saved.root_shas["b"].as_str(), fx.base_sha);
+    }
+
+    #[tokio::test]
+    async fn scheduler_rejects_invalid_repository_bindings_before_creating_a_run() {
+        let fx = GitFixture::new().await;
+        let parent = fx._tmp.path();
+        let external = GitFixture::new().await;
+        let copy = parent.join("copy");
+        std::fs::create_dir(&copy).unwrap();
+        std::fs::write(copy.join(".git"), format!("gitdir: {}/.git\n", fx.root.display())).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&external.root, parent.join("escape")).unwrap();
+        let root = fx.root.display();
+        for declarations in [
+            String::new(),
+            format!("- app: {root} (read-only)"),
+            format!("- app: {root}\n- alias: {root}"),
+            format!("- app: {root}\n- missing: {}/missing (read-only)", parent.display()),
+            format!("- subdir: {root}/src"),
+            format!("- copy: {}", copy.display()),
+            format!("- external: {}", external.root.display()),
+            #[cfg(unix)]
+            format!("- escape: {}/escape", parent.display()),
+        ] {
+            let (scheduler, start) = repository_case(&fx, parent, &declarations).await;
+            let storage = scheduler.repository().storage();
+            let epoch = storage.write_epoch();
+            assert!(scheduler.start(start).await.is_err(), "{declarations}");
+            assert_eq!(storage.write_epoch(), epoch, "{declarations}");
+        }
+    }
+
     #[tokio::test]
     async fn scheduler_e2e_immutable_root_sha_option_b_revisions_osc_7501_redaction_and_recovery() {
         let fx = GitFixture::new().await;
@@ -1432,6 +1642,7 @@ End-of-Cycle Review: One fresh-context reviewer configured to run openai-codex/g
         let run_id = started.id.clone();
         let saved_inputs = runs_repo.get_stored_inputs(&run_id).await.unwrap().unwrap();
         assert_eq!(saved_inputs.record.root_sha.as_str(), fx.base_sha);
+        assert!(saved_inputs.record.compiled.repositories.is_empty() && saved_inputs.root_shas.is_empty());
 
         // Advance `main` AFTER start to prove immutable root_sha immunity!
         fx.git().run(["switch", "-q", "main"]).await.unwrap();
@@ -2281,12 +2492,31 @@ End-of-Cycle Review: One fresh-context reviewer configured to run openai-codex/g
         review: Arc<GatedReviewRuntime>,
         slots: u8,
     ) -> (ExecutionRunScheduler, ExecutionRunsStartInput) {
+        prepared_case(
+            fx.root.clone(),
+            three_node_plan_markdown(),
+            storage,
+            worker,
+            review,
+            slots,
+        )
+        .await
+    }
+
+    async fn prepared_case(
+        workspace_root: PathBuf,
+        md: String,
+        storage: Storage,
+        worker: Arc<SiblingWorker>,
+        review: Arc<GatedReviewRuntime>,
+        slots: u8,
+    ) -> (ExecutionRunScheduler, ExecutionRunsStartInput) {
         let pid = ProtocolProjectId::new("proj-sib").unwrap();
         let projects = Arc::new(StaticProjects(BTreeMap::from([(
             pid.as_str().to_owned(),
             ProjectRecord {
                 project_id: pid.clone(),
-                workspace_root: fx.root.clone(),
+                workspace_root,
                 deleted_at: None,
             },
         )])));
@@ -2305,7 +2535,6 @@ End-of-Cycle Review: One fresh-context reviewer configured to run openai-codex/g
             routing.clone(),
             Arc::new(StaticCommissioning),
         );
-        let md = three_node_plan_markdown();
         let checked = plans_svc
             .check(ExecutionPlansCheckInput {
                 project_id: pid.clone(),

@@ -138,7 +138,7 @@ describe("buildContinuationTaskPrompt", () => {
     const files = Array<string>(2_000).fill("some/long/path.ts");
     const prompt = buildContinuationTaskPrompt(
       { ...thread, prompt: `Start\n${huge}\nEnd criteria`, ownedFiles: files, readOnlyRefs: files },
-      { ...manifest, changedFiles: files, summary: huge, verificationResults: huge },
+      { ...manifest, changedFiles: files, summary: huge, verificationResults: huge, wordCount: 4 },
       DEFAULT_BUDGET,
     );
     expect(prompt.length).toBeLessThan(100_000);

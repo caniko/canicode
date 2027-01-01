@@ -5,7 +5,6 @@ import {
   type DeviceSession,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import { SecureRandom } from "effect/crypto";
@@ -15,9 +14,6 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -31,11 +27,8 @@ import {
   type AndroidShareLifecycleState,
   type AndroidShareReservationId,
 } from "../../../../packages/contracts/src/androidShare.ts";
-import { ServerConfig } from "../config.ts";
-import { ProcessRunner } from "../processRunner.ts";
 import * as Queue from "./AndroidShareQueue.ts";
 import {
-  AndroidShareQueueService,
   AndroidShareDeviceUnavailableError,
   type AndroidShareCloseReason,
   type AndroidShareDeviceHost as HostContract,
@@ -44,7 +37,6 @@ import {
   type AndroidShareTransportSession,
 } from "./androidShareContracts.ts";
 import { DeviceHostError, type DeviceHostAgentReady, type DeviceHostReady } from "./DeviceHost.ts";
-import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 
 type Options = Pick<Queue.Options, "policy" | "threadProjectRoot"> & {
   readonly disabledReason?: Effect.Effect<string | null>;
@@ -117,59 +109,6 @@ const bindDaemon = Effect.fn("AndroidShareDeviceHost.bindDaemon")(function* (
       resume(Effect.succeed(`http://127.0.0.1:${address.port}`));
     });
   });
-});
-
-// Never `adb connect` on the normal local host: it would rediscover the relay as a
-// second, unguarded phone. Reuse its hub, agent and command implementations in a private
-// state directory with a distinct ADB server. Thread 2 accepts just one ADB connection.
-const localConnector = Effect.gen(function* () {
-  const services =
-    yield* Effect.context<Effect.Services<ReturnType<typeof LocalDeviceHost.make>>>();
-  const config = yield* ServerConfig;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const runner = yield* ProcessRunner;
-  const env = yield* HostProcess.Environment;
-  const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT;
-  const command = sdk ? path.join(sdk, "platform-tools", "adb") : "adb";
-  const connect: Connect = Effect.fn("AndroidShareDeviceHost.connect")(
-    function* ({ session }) {
-      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "android-share-" });
-      const serial = session.adbEndpoint.serial;
-      const environment = {
-        ...env,
-        ADB_SERVER_SOCKET: `localfilesystem:${path.join(stateDir, "adb.sock")}`,
-        ADB_MDNS_AUTO_CONNECT: "0",
-        ANDROID_SERIAL: serial,
-        AGENT_DEVICE_DAEMON_BASE_URL: "",
-        AGENT_DEVICE_DAEMON_AUTH_TOKEN: "",
-      };
-      const adb = (...args: string[]) =>
-        runner.run({ command, args, env: environment, timeout: "10 seconds" });
-      const local = yield* LocalDeviceHost.make().pipe(
-        Effect.provide(Context.omit(Scope.Scope, ServerConfig, HostProcess.Environment)(services)),
-        Effect.provideService(ServerConfig, { ...config, stateDir }),
-        Effect.provideService(HostProcess.Environment, environment),
-      );
-      yield* Effect.addFinalizer(() => adb("kill-server").pipe(Effect.ignore));
-      yield* adb("connect", serial);
-      const status = yield* adb("-s", serial, "get-state");
-      if (status.code !== 0 || status.stdout.trim() !== "device")
-        return yield* unavailable(session.deviceId);
-      const ready = yield* local.ensureAgentReady(() => Effect.void);
-      return {
-        ...ready,
-        agentDevice: ready.agentDevice ? { ...ready.agentDevice, stateDir } : null,
-      };
-    },
-    (effect, { session }) =>
-      effect.pipe(
-        Effect.mapError(() =>
-          unavailable(session.deviceId, "Could not connect to the shared phone."),
-        ),
-      ),
-  );
-  return connect;
 });
 
 interface Live {
@@ -742,13 +681,3 @@ export const make = Effect.fn("AndroidShareDeviceHost.make")(function* (
 export class AndroidShareDeviceHost extends Context.Service<AndroidShareDeviceHost, Service>()(
   "t3/device/AndroidShareDeviceHost",
 ) {}
-
-export const layer = (options: Options) =>
-  Layer.effectContext(
-    Effect.gen(function* () {
-      const host = yield* make(options, yield* localConnector);
-      return Context.make(AndroidShareDeviceHost, host).pipe(
-        Context.add(AndroidShareQueueService, host.queue),
-      );
-    }),
-  );

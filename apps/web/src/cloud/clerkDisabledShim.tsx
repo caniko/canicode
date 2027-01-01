@@ -43,4 +43,6 @@ const HiddenUserProfilePage: (
   props: ComponentProps<typeof ClerkSdk.UserButton.UserProfilePage>,
 ) => null = () => null;
 
-export const UserButton = Object.assign(HiddenUserButton, { UserProfilePage: HiddenUserProfilePage });
+export const UserButton = Object.assign(HiddenUserButton, {
+  UserProfilePage: HiddenUserProfilePage,
+});

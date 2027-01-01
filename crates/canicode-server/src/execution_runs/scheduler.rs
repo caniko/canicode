@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::{Future, poll_fn};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Weak};
 use std::task::ready;
 use std::time::Duration;
@@ -36,7 +36,7 @@ use canicode_protocol::p5::{
     ObservedTargetV1, RequestedTargetV1, TARGET_VERSION_V1, WireEffortLevel,
 };
 use canicode_protocol::primitives::{
-    CanonicalAbsPath, ExecutionRunId, IsoDateTime, PlanId, PlanThreadId,
+    CanonicalAbsPath, ExecutionRunId, GitCommitSha, IsoDateTime, PlanId, PlanThreadId,
     ProjectId as ProtocolProjectId, RelativeGrantPath, Sha256Hex, StrictNonEmptyString,
     StrictSingleLineId, ThreadId,
 };
@@ -59,7 +59,7 @@ use crate::execution_plans::repository::{ExecutionPlansRepoError, ExecutionPlans
 use crate::execution_plans::routing::{ExecutionPlanRouting, RoutingError};
 use crate::execution_plans::service::ProjectLookup;
 use crate::execution_runs::base_ref_assembler::{
-    BaseRefAssembler, BaseRefError, assemble_multi_repo_base_refs,
+    BaseRefAssembler, BaseRefError, assemble_multi_repo_base_refs, validate_bound_repositories,
     worktree_manager::{ProvisionedNodeWorktrees, WorktreeManager},
 };
 use crate::execution_runs::context_watchdog::ContextWatchdog;
@@ -847,23 +847,31 @@ impl ExecutionRunScheduler {
         let canonical_ws = std::fs::canonicalize(&project.workspace_root).map_err(|e| {
             SchedulerError::Invalid(format!("cannot canonicalize workspace root: {e}"))
         })?;
-        let workspace_root = CanonicalAbsPath::new(canonical_ws.to_string_lossy().into_owned())
-            .map_err(|e| SchedulerError::Invalid(e.to_owned()))?;
-
-        // Resolve immutable root_sha ONCE at start (immune to subsequent branch advance).
-        let root_sha =
-            BaseRefAssembler::resolve_root_sha(&canonical_ws, input.base_branch_ref.as_str())
-                .await?;
+        let workspace_root = CanonicalAbsPath::new(
+            canonical_ws
+                .into_os_string()
+                .into_string()
+                .map_err(|_| failed("Invalid workspace path"))?,
+        )
+        .map_err(|e| SchedulerError::Invalid(e.to_owned()))?;
+        let run_id = ExecutionRunId::new(Uuid::new_v4().to_string()).expect("uuid valid");
+        let (bindings, root_sha) = run_bindings(
+            &self.inner.runs_repo,
+            &prepared.source,
+            &compiled,
+            &run_id,
+            &workspace_root,
+            input.base_branch_ref.as_str(),
+        )
+        .await?;
 
         let request_hash = compute_start_request_hash(
             input.prepared_plan_id.as_str(),
             input.base_branch_ref.as_str(),
             input.max_concurrency,
         );
-        let run_id = ExecutionRunId::new(Uuid::new_v4().to_string()).expect("uuid valid");
         let created_at = now_iso();
 
-        let bindings = run_bindings(&prepared.source, &compiled, &workspace_root, &root_sha).await?;
         let guard = self.control.write_lock.lock().await;
         let created = self
             .inner
@@ -2572,11 +2580,13 @@ pub(crate) fn prepared_threads(
 }
 
 async fn run_bindings(
+    runs: &ExecutionRunsRepository,
     source: &str,
     compiled: &CompiledExecutionPlan,
+    run_id: &ExecutionRunId,
     workspace: &CanonicalAbsPath,
-    root: &canicode_protocol::primitives::GitCommitSha,
-) -> Result<RunBindings, SchedulerError> {
+    base_branch_ref: &str,
+) -> Result<(RunBindings, GitCommitSha), SchedulerError> {
     let (threads, headers) = prepared_threads(source, compiled)?;
     let mut declared_phases = headers.declared_phases;
     if declared_phases.is_empty() {
@@ -2619,33 +2629,91 @@ async fn run_bindings(
             access: RepoAccessMode::ReadWrite,
         });
     }
-    if let Some(error) = canicode_plan::ownership::validate_repo_bindings(&repositories).first() {
-        return Err(SchedulerError::Invalid(error.message.clone()));
-    }
-    let mut root_shas = BTreeMap::new();
+    let validate = |repos: &[RepositoryBinding]| {
+        if let Some(error) = canicode_plan::validate_repo_bindings(repos).into_iter().next() {
+            return Err(SchedulerError::Invalid(error.message));
+        }
+        Ok(())
+    };
+    validate(&repositories)?;
+    let mut changed = false;
+    let workspace_path = Path::new(workspace.as_str());
     for repo in &mut repositories {
         let path = std::fs::canonicalize(&repo.workspace_root).map_err(failed)?;
+        if path.as_os_str() == repo.workspace_root.as_str() {
+            continue;
+        }
+        if !path.starts_with(workspace_path) {
+            return Err(failed("Repository symlink escapes the workspace"));
+        }
+        changed = true;
         repo.workspace_root = path
-            .to_str()
-            .ok_or_else(|| failed("Invalid repository path"))?
-            .into();
-        let sha = if repo.workspace_root == workspace.as_str() && repo.base_revision.is_none() {
-            root.clone()
+            .into_os_string()
+            .into_string()
+            .map_err(|_| failed("Invalid repository path"))?;
+    }
+    if changed {
+        validate(&repositories)?;
+    }
+
+    let writable = repositories
+        .iter()
+        .find(|r| r.access == RepoAccessMode::ReadWrite)
+        .ok_or_else(|| failed("No writable repository"))?;
+    let project_repo = repositories
+        .iter()
+        .find(|r| r.workspace_root == workspace.as_str());
+    let external = |repo: &RepositoryBinding| !Path::new(&repo.workspace_root).starts_with(workspace_path);
+    if repositories.iter().any(external) {
+        let project_id = compiled.project_id.clone();
+        let root = workspace.clone();
+        let registered = runs
+            .storage()
+            .read(move |conn| -> Result<_, ExecutionRunsRepoError> {
+                let mut stmt = conn.prepare(
+                    "SELECT folder.value ->> 'path'
+                     FROM projection_projects p, json_each(p.tracked_folders_json) folder
+                     WHERE p.project_id = ?1 AND p.workspace_root = ?2 AND p.deleted_at IS NULL
+                       AND COALESCE(folder.value ->> 'discovered', 0) = 0",
+                )?;
+                let paths = stmt.query_map([project_id.as_str(), root.as_str()], |row| {
+                    row.get::<_, String>(0)
+                })?;
+                Ok(paths.collect::<Result<BTreeSet<_>, _>>()?)
+            })
+            .await?;
+        if repositories.iter().any(|r| external(r) && !registered.contains(&r.workspace_root)) {
+            return Err(failed("Unregistered repository outside the project folder"));
+        }
+    }
+    let first = compiled.threads.first().ok_or_else(|| failed("Empty plan"))?;
+    validate_bound_repositories(run_id.as_str(), first.id.as_str(), &repositories)
+        .await
+        .map_err(failed)?;
+
+    let mut root_shas = BTreeMap::new();
+    for repo in &repositories {
+        let default_ref = if repo.workspace_root == workspace.as_str() {
+            base_branch_ref
         } else {
-            BaseRefAssembler::resolve_root_sha(
-                &path,
-                repo.base_revision.as_deref().unwrap_or("HEAD"),
-            )
-            .await?
+            "HEAD"
         };
+        let sha = BaseRefAssembler::resolve_root_sha(
+            Path::new(&repo.workspace_root),
+            repo.base_revision.as_deref().unwrap_or(default_ref),
+        )
+        .await?;
         root_shas.insert(repo.repo_id.clone(), sha);
     }
-    Ok(RunBindings {
+    // V1 needs a scalar even for a plain folder. Preserve declaration order, not map order.
+    let root_sha = root_shas[&project_repo.unwrap_or(writable).repo_id].clone();
+    let bindings = RunBindings {
         repositories,
         root_shas,
         declared_phases,
         external_gates: headers.external_gates,
-    })
+    };
+    Ok((bindings, root_sha))
 }
 
 fn primary_repo<'a>(

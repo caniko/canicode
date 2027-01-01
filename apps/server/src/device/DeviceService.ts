@@ -445,7 +445,7 @@ export function makeFragpipe(binary: string, start: StartFragpipe = NodeChildPro
 
 /** The host registry provides the authoritative share queue and worker inventory.
  * Absent or unreconciled share state blocks physical selection, not emulators. */
-export class MobileDevicePolicy extends Context.Service<MobileDevicePolicy, MobileDiscovery>()(
+class MobileDevicePolicy extends Context.Service<MobileDevicePolicy, MobileDiscovery>()(
   "t3/device/DeviceService/MobileDevicePolicy",
 ) {}
 
@@ -1547,79 +1547,76 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   ) {
     const host = yield* resolveHost(input.hostId);
     yield* ensurePlatform(host, input.platform);
-      if (isShare(host)) {
-        const cancel = Deferred.makeUnsafe<void>();
-        const pending = { ...input, hostId: host.id };
-        pendingShareOpens.set(pending, cancel);
-        const opening = Effect.gen(function* () {
-          const consent = yield* readDeviceSettings;
-          if (!consent.enabled || !consent.agentAccessEnabled)
-            return yield* new DeviceHostUnavailableError({
-              hostId: host.id,
-              reason: "Phone sharing is disabled.",
-            });
-          const reservation = yield* host.open(input, context?.workspaceRoot);
-          const session: DeviceSession = {
-            threadId: input.threadId,
+    if (isShare(host)) {
+      const cancel = Deferred.makeUnsafe<void>();
+      const pending = { ...input, hostId: host.id };
+      pendingShareOpens.set(pending, cancel);
+      const opening = Effect.gen(function* () {
+        const consent = yield* readDeviceSettings;
+        if (!consent.enabled || !consent.agentAccessEnabled)
+          return yield* new DeviceHostUnavailableError({
             hostId: host.id,
-            deviceId: AndroidShare.handle(reservation),
-            platform: "android",
-            openedAt: reservation.claimedAt,
-          };
-          return yield* host
-            .use(session, (binding) =>
-              lifecycleLock.withPermit(
-                Effect.gen(function* () {
-                  const settings = yield* readDeviceSettings;
-                  if (
-                    !settings.enabled ||
-                    !settings.agentAccessEnabled ||
-                    hosts.get(host.id) !== host ||
-                    !binding.valid() ||
-                    (yield* Deferred.isDone(cancel))
-                  )
-                    return yield* new DeviceHostUnavailableError({
-                      hostId: host.id,
-                      reason: "Phone sharing ended while opening.",
-                    });
-                  yield* publishShare(host);
-                  yield* publish((state) =>
-                    binding.valid()
-                      ? {
-                          ...state,
-                          sessions: [
-                            ...state.sessions.filter((s) => s.hostId !== host.id),
-                            session,
-                          ],
-                        }
-                      : state,
-                  );
-                  return session;
-                }),
-              ),
-            )
-            .pipe(Effect.onError(() => host.release(session).pipe(Effect.ignore)));
-        });
-        return yield* Effect.raceFirst(
-          opening,
-          Deferred.await(cancel).pipe(
-            Effect.andThen(
-              Effect.fail(
-                new DeviceHostUnavailableError({
-                  hostId: host.id,
-                  reason: "Phone opening cancelled.",
-                }),
-              ),
+            reason: "Phone sharing is disabled.",
+          });
+        const reservation = yield* host.open(input, context?.workspaceRoot);
+        const session: DeviceSession = {
+          threadId: input.threadId,
+          hostId: host.id,
+          deviceId: AndroidShare.handle(reservation),
+          platform: "android",
+          openedAt: reservation.claimedAt,
+        };
+        return yield* host
+          .use(session, (binding) =>
+            lifecycleLock.withPermit(
+              Effect.gen(function* () {
+                const settings = yield* readDeviceSettings;
+                if (
+                  !settings.enabled ||
+                  !settings.agentAccessEnabled ||
+                  hosts.get(host.id) !== host ||
+                  !binding.valid() ||
+                  (yield* Deferred.isDone(cancel))
+                )
+                  return yield* new DeviceHostUnavailableError({
+                    hostId: host.id,
+                    reason: "Phone sharing ended while opening.",
+                  });
+                yield* publishShare(host);
+                yield* publish((state) =>
+                  binding.valid()
+                    ? {
+                        ...state,
+                        sessions: [...state.sessions.filter((s) => s.hostId !== host.id), session],
+                      }
+                    : state,
+                );
+                return session;
+              }),
+            ),
+          )
+          .pipe(Effect.onError(() => host.release(session).pipe(Effect.ignore)));
+      });
+      return yield* Effect.raceFirst(
+        opening,
+        Deferred.await(cancel).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new DeviceHostUnavailableError({
+                hostId: host.id,
+                reason: "Phone opening cancelled.",
+              }),
             ),
           ),
-        ).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              pendingShareOpens.delete(pending);
-            }),
-          ),
-        );
-      }
+        ),
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            pendingShareOpens.delete(pending);
+          }),
+        ),
+      );
+    }
     const ready = yield* readiness(host.id);
     let state = yield* refresh(ready);
     let device = findDevice(state, host.id, input.deviceId);
