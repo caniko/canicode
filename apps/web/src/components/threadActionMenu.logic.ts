@@ -27,6 +27,12 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "group"
+  | "group:new"
+  | `group:add:${string}`
+  | "group:rename"
+  | "group:remove"
+  | "group:ungroup"
   | "autopilot"
   | "move-workspace"
   | "continue-elsewhere"
@@ -147,6 +153,15 @@ export interface ThreadActionMenuState {
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
   readonly canResumeSession?: boolean;
+  readonly threadGroup?: {
+    readonly currentGroupId: string | null;
+    readonly currentGroupTitle: string | null;
+    readonly canRename?: boolean;
+    readonly projectGroups: ReadonlyArray<{
+      readonly groupId: string;
+      readonly title: string | null;
+    }>;
+  } | null;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -194,6 +209,7 @@ export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const fallbackGroupLabel = resolve(msg({ context: "default thread group name" })`Thread group`);
   const items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.canFind
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
@@ -282,6 +298,66 @@ export function buildThreadActionMenuItems(
             disabled: !state.canOperate,
           },
         ]
+      : []),
+    ...(state.threadGroup
+      ? state.threadGroup.currentGroupId === null
+        ? [
+            {
+              id: "group" as const,
+              label: resolve(msg("Add to group")),
+              icon: "folder-plus",
+              children: [
+                ...state.threadGroup.projectGroups.map((group) => ({
+                  id: `group:add:${group.groupId}` as const,
+                  label: group.title ?? fallbackGroupLabel,
+                  icon: "folder",
+                })),
+                {
+                  id: "group:new" as const,
+                  label: resolve(msg("New group")),
+                  icon: "folder-plus",
+                  separatorBefore: state.threadGroup.projectGroups.length > 0,
+                },
+              ],
+            },
+          ]
+        : [
+            {
+              id: "group" as const,
+              label: resolve(msg({ context: "thread group submenu" })`Group`),
+              icon: "folder",
+              children: [
+                ...(state.threadGroup.canRename !== false
+                  ? [
+                      {
+                        id: "group:rename" as const,
+                        label: resolve(msg("Rename group")),
+                        icon: "pencil",
+                      },
+                    ]
+                  : []),
+                ...state.threadGroup.projectGroups
+                  .filter((group) => group.groupId !== state.threadGroup?.currentGroupId)
+                  .map((group, index) => ({
+                    id: `group:add:${group.groupId}` as const,
+                    label: resolve(msg`Move to ${{ group: group.title ?? fallbackGroupLabel }}`),
+                    icon: "folder",
+                    separatorBefore: index === 0,
+                  })),
+                {
+                  id: "group:remove" as const,
+                  label: resolve(msg("Remove from group")),
+                  icon: "x",
+                  separatorBefore: true,
+                },
+                {
+                  id: "group:ungroup" as const,
+                  label: resolve(msg("Ungroup")),
+                  icon: "x",
+                },
+              ],
+            },
+          ]
       : []),
     ...(state.canMoveWorkspace
       ? [

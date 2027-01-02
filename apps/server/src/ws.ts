@@ -1,5 +1,7 @@
 import {
   AgentToolsListError,
+  ExecutionPlanStaleResolutionError,
+  type ExecutionPlansContextResult,
   GitCommandError,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
@@ -233,6 +235,10 @@ import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ClientSettings from "./clientSettings.ts";
+import * as ComposerDrafts from "./composerDrafts.ts";
+import { PolicyCommissioning } from "./executionPlans/PolicyCommissioning.ts";
+import { ExecutionPlansService } from "./executionPlans/Service.ts";
+import { ExecutionRunSchedulerService } from "./executionRuns/SchedulerService.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -1666,6 +1672,104 @@ function revisionForUsageLimitSources(
   return state.revision;
 }
 
+// The wire only declares stale resolution on prepare/setDefaults. Never serialize internal
+// schema or storage errors: they can include the source or the entire compiled plan.
+const failExecutionPlanRequest = (error: { readonly _tag: string }) =>
+  Effect.die(new Error(`Execution plan request failed: ${error._tag}`));
+
+function stalePlanDefaults({ routing }: ExecutionPlansContextResult) {
+  const { rolesRevision, policySnapshot } = routing;
+  return new ExecutionPlanStaleResolutionError({
+    reason: "rolesRevision",
+    detail: JSON.stringify({ rolesRevision, policySnapshot }),
+  });
+}
+
+type PlanRpcHandlers = Pick<
+  Parameters<typeof WsRpcGroup.of>[0],
+  Extract<ServerWsRpc["_tag"], `executionPlans.${string}`>
+>;
+
+export function executionPlanHandlers(
+  executionPlans: Option.Option<ExecutionPlansService["Service"]>,
+  policyCommissioning: Option.Option<PolicyCommissioning["Service"]> = Option.none(),
+) {
+  const withPlans = <A, E>(run: (plans: ExecutionPlansService["Service"]) => Effect.Effect<A, E>) =>
+    Option.isSome(executionPlans)
+      ? run(executionPlans.value)
+      : Effect.die(new Error("Execution plans are unavailable."));
+  const withCommissioning = <A, E>(
+    run: (commissioning: PolicyCommissioning["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Option.isSome(policyCommissioning)
+      ? run(policyCommissioning.value)
+      : Effect.die(new Error("Policy commissioning is unavailable."));
+  return {
+    [WS_METHODS.executionPlansContext]: (input) =>
+      withPlans((plans) => plans.context(input)).pipe(Effect.catch(failExecutionPlanRequest)),
+    [WS_METHODS.executionPlansList]: (input) =>
+      withPlans((plans) => plans.list(input)).pipe(Effect.catch(failExecutionPlanRequest)),
+    [WS_METHODS.executionPlansGet]: (input) =>
+      withPlans((plans) => plans.get(input)).pipe(Effect.catch(failExecutionPlanRequest)),
+    [WS_METHODS.executionPlansCheck]: (input) =>
+      withPlans((plans) => plans.check(input)).pipe(Effect.catch(failExecutionPlanRequest)),
+    [WS_METHODS.executionPlansPrepare]: (input) =>
+      withPlans((plans) => plans.prepare(input)).pipe(
+        Effect.catchIf(
+          (error) => error._tag !== "ExecutionPlanStaleResolutionError",
+          failExecutionPlanRequest,
+        ),
+      ),
+    [WS_METHODS.executionPlansDelete]: (input) =>
+      withPlans((plans) => plans.delete(input)).pipe(Effect.catch(failExecutionPlanRequest)),
+    [WS_METHODS.executionPlansCommissioning]: (input) =>
+      withCommissioning((commissioning) => commissioning.getReport(input.projectId)),
+    [WS_METHODS.executionPlansSetDefaults]: (input) =>
+      withPlans((plans) =>
+        plans.setDefaults(input).pipe(
+          Effect.catchIf(
+            (error) => error._tag === "ExecutionPlanConflict" && error.reason === "rolesRevision",
+            () => plans.context(input).pipe(Effect.flatMap(stalePlanDefaults)),
+          ),
+        ),
+      ).pipe(
+        Effect.catchIf(
+          (error) => error._tag !== "ExecutionPlanStaleResolutionError",
+          failExecutionPlanRequest,
+        ),
+      ),
+  } satisfies PlanRpcHandlers;
+}
+
+function executionRunHandlers(scheduler: Option.Option<ExecutionRunSchedulerService["Service"]>) {
+  const service = Option.isSome(scheduler)
+    ? Effect.succeed(scheduler.value)
+    : Effect.die(new Error("Execution runs are unavailable."));
+  const withScheduler = <A, E>(
+    run: (runs: ExecutionRunSchedulerService["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    service.pipe(
+      Effect.flatMap(run),
+      Effect.catch(() => Effect.die(new Error("Execution run request failed."))),
+    );
+  return {
+    [WS_METHODS.executionRunsStart]: (input) => withScheduler((runs) => runs.start(input)),
+    [WS_METHODS.executionRunsGet]: (input) => withScheduler((runs) => runs.get(input)),
+    [WS_METHODS.executionRunsList]: (input) => withScheduler((runs) => runs.list(input)),
+    [WS_METHODS.executionRunsPause]: (input) => withScheduler((runs) => runs.pause(input)),
+    [WS_METHODS.executionRunsResume]: (input) => withScheduler((runs) => runs.resume(input)),
+    [WS_METHODS.executionRunsCancel]: (input) => withScheduler((runs) => runs.cancel(input)),
+    [WS_METHODS.executionRunsRetryNode]: (input) => withScheduler((runs) => runs.retryNode(input)),
+    [WS_METHODS.executionRunsEvents]: (input) =>
+      Stream.unwrap(Effect.map(service, (runs) => runs.subscribeEvents(input))).pipe(
+        Stream.catch(() => Stream.die(new Error("Execution run subscription failed."))),
+      ),
+  } satisfies Pick<
+    Parameters<typeof WsRpcGroup.of>[0],
+    Extract<ServerWsRpc["_tag"], `executionRuns.${string}`>
+  >;
+}
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1823,6 +1927,10 @@ export const layerWsRpc = (
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const webPushNotifier = yield* WebPushNotifier.WebPushNotifier;
       const clientSettings = yield* ClientSettings.ClientSettingsService;
+      const composerDrafts = yield* ComposerDrafts.ComposerDraftsService;
+      const executionPlans = yield* Effect.serviceOption(ExecutionPlansService);
+      const policyCommissioning = yield* Effect.serviceOption(PolicyCommissioning);
+      const executionRuns = yield* Effect.serviceOption(ExecutionRunSchedulerService);
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -2426,6 +2534,8 @@ export const layerWsRpc = (
           shellResumeCompletionMarker: true,
           autopilot: true,
           autopilotWorkspace: true,
+          ...(Option.isSome(executionPlans) ? { executionPlansV1: true } : {}),
+          ...(Option.isSome(executionRuns) ? { executionRunsV1: true } : {}),
           shellThreadFamilies: true,
           threadLinkMetadata: true,
           shellOlderSettled: true,
@@ -2569,7 +2679,27 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                    Effect.all(
+                      [
+                        result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                        command.type === "message.dispatch" && command.consumedDraft !== undefined
+                          ? (() => {
+                              const consumedDraft = command.consumedDraft;
+                              return serverEnvironment.getEnvironmentId.pipe(
+                                Effect.flatMap((environmentId) =>
+                                  composerDrafts.markExecuted({
+                                    environmentId,
+                                    draftKey: consumedDraft.draftKey,
+                                    maxUpdatedAtMs: consumedDraft.maxUpdatedAtMs,
+                                  }),
+                                ),
+                                Effect.ignore({ log: true }),
+                              );
+                            })()
+                          : Effect.void,
+                      ],
+                      { discard: true },
+                    ),
                   ),
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
@@ -2589,6 +2719,11 @@ export const layerWsRpc = (
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
+        [ORCHESTRATION_V2_WS_METHODS.groupThreads]: (input) => threadManagement.groupThreads(input),
+        [ORCHESTRATION_V2_WS_METHODS.renameThreadGroup]: (input) =>
+          threadManagement.renameThreadGroup(input),
+        [ORCHESTRATION_V2_WS_METHODS.ungroupThreadGroup]: (input) =>
+          threadManagement.ungroupThreadGroup(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
           readWorkflowScript({ scriptPath: input.scriptPath }),
         [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
@@ -2805,21 +2940,45 @@ export const layerWsRpc = (
                 .pipe(
                   // A resumed launch is a retry of one already counted.
                   Effect.tap((result) =>
-                    result.resumed
-                      ? Effect.void
-                      : analytics
-                          .record("client.thread.started", {
-                            ...originProps,
-                            workspaceStrategy: input.workspaceStrategy.type,
-                          })
-                          .pipe(
-                            Effect.andThen(
-                              input.initialMessage === undefined
-                                ? Effect.void
-                                : analytics.record("client.turn.requested", originProps),
-                            ),
-                            Effect.ignore,
-                          ),
+                    Effect.all(
+                      [
+                        result.resumed
+                          ? Effect.void
+                          : analytics
+                              .record("client.thread.started", {
+                                ...originProps,
+                                workspaceStrategy: input.workspaceStrategy.type,
+                              })
+                              .pipe(
+                                Effect.andThen(
+                                  input.initialMessage === undefined
+                                    ? Effect.void
+                                    : analytics.record("client.turn.requested", originProps),
+                                ),
+                                Effect.ignore,
+                              ),
+                        input.initialMessage !== undefined && input.consumedDraft !== undefined
+                          ? (() => {
+                              const consumedDraft = input.consumedDraft;
+                              return serverEnvironment.getEnvironmentId.pipe(
+                                Effect.flatMap((environmentId) =>
+                                  composerDrafts.markExecuted({
+                                    environmentId,
+                                    draftKey: consumedDraft.draftKey,
+                                    maxUpdatedAtMs: consumedDraft.maxUpdatedAtMs,
+                                    promotedTo: {
+                                      environmentId,
+                                      threadId: result.projection.thread.id,
+                                    },
+                                  }),
+                                ),
+                                Effect.ignore({ log: true }),
+                              );
+                            })()
+                          : Effect.void,
+                      ],
+                      { discard: true },
+                    ),
                   ),
                   Effect.map((result) => ({
                     ...result,
@@ -2928,6 +3087,21 @@ export const layerWsRpc = (
             }),
           ),
         [WS_METHODS.clientSettingsUpdate]: (input) => clientSettings.update(input),
+        [WS_METHODS.composerDraftsSubscribe]: (_input) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const environmentId = yield* serverEnvironment.getEnvironmentId;
+              const updates = yield* composerDrafts.subscribeChangesForEnvironment(environmentId);
+              const records = yield* composerDrafts.listForEnvironment(environmentId);
+              return Stream.concat(rpcInitialItems([{ type: "snapshot", records }]), updates);
+            }),
+          ),
+        [WS_METHODS.composerDraftsSync]: (input) =>
+          serverEnvironment.getEnvironmentId.pipe(
+            Effect.flatMap((environmentId) => composerDrafts.sync(input, environmentId)),
+          ),
+        ...executionPlanHandlers(executionPlans, policyCommissioning),
+        ...executionRunHandlers(executionRuns),
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),
         [WS_METHODS.workflowsSubscribe]: (input) =>

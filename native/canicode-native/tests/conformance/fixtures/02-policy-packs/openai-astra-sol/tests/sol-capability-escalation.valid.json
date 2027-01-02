@@ -5,7 +5,7 @@
     "active_task_id": "sol-task-1",
     "work_item_id": "work-1",
     "logical_operation_id": "op-1",
-    "model": "openai/gpt-6.2-sol",
+    "model": "openai-codex/gpt-6.2-sol",
     "transient_retries_used": 0,
     "prior_replacement_task_id": null
   },
@@ -15,7 +15,7 @@
     "candidate_failed": true,
     "diff_ref": "diff-1",
     "log_ref": "log-1",
-    "requested_replacement_model": "openai/gpt-6.3-astra",
+    "requested_replacement_model": "openai-codex/gpt-6.3-astra",
     "replaces": "sol-task-1"
   },
   "expected": {

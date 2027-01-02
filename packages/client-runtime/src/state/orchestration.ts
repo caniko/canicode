@@ -209,6 +209,18 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
     }),
+    groupThreads: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:group-threads",
+      tag: ORCHESTRATION_V2_WS_METHODS.groupThreads,
+    }),
+    renameThreadGroup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:rename-thread-group",
+      tag: ORCHESTRATION_V2_WS_METHODS.renameThreadGroup,
+    }),
+    ungroupThreadGroup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:ungroup-thread-group",
+      tag: ORCHESTRATION_V2_WS_METHODS.ungroupThreadGroup,
+    }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: OrchestrationV2GetTurnItemInput;

@@ -2,6 +2,7 @@ import {
   FILE_PREVIEW_SCROLL_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   injectHtmlRenderBootstrap,
+  isFilePreviewScrollRestored,
   readFilePreviewScroll,
 } from "@t3tools/shared/htmlRender";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
@@ -215,11 +216,11 @@ it.each([{ name: "a fitted inline frame", containScroll: true, fitted: true }])(
 
 describe("BrowserDocumentFrame", () => {
   it("opens the next revision where the reader left the page", async () => {
-    // The first page scrolls itself, as a reader would; the second is served without scrolling.
+    // Scroll after mount, when both the frame and the host are listening.
     const tall = '<div style="height:5000px">report</div>';
     using pages = (() => {
       const urls = [
-        `${tall}<script>addEventListener("load",()=>scrollTo(0,1200))</script>`,
+        `${tall}<script>addEventListener("load",()=>requestAnimationFrame(()=>scrollTo(0,1200)))</script>`,
         tall,
       ].map((body) =>
         URL.createObjectURL(new Blob([body + FILE_PREVIEW_SCROLL_SCRIPT], { type: "text/html" })),
@@ -227,10 +228,21 @@ describe("BrowserDocumentFrame", () => {
       return { urls, [Symbol.dispose]: () => urls.forEach((url) => URL.revokeObjectURL(url)) };
     })();
     const [first, second] = pages.urls as [string, string];
-    const reports: Array<{ source: MessageEventSource | null; y: number }> = [];
+    const firstScroll = Promise.withResolvers<MessageEventSource | null>();
+    const secondScroll = Promise.withResolvers<MessageEventSource | null>();
+    let restoredWhileCovered: MessageEventSource | undefined;
     const onMessage = (event: MessageEvent) => {
       const scroll = readFilePreviewScroll(event.data);
-      if (scroll !== undefined) reports.push({ source: event.source, y: scroll.y });
+      if (scroll?.y === 1200) {
+        const report = restoredWhileCovered === event.source ? secondScroll : firstScroll;
+        report.resolve(event.source);
+      }
+      if (event.source && isFilePreviewScrollRestored(event.data)) {
+        const incoming = screen.container.querySelector("iframe[inert]");
+        if (incoming instanceof HTMLIFrameElement && event.source === incoming.contentWindow) {
+          restoredWhileCovered = event.source;
+        }
+      }
     };
     window.addEventListener("message", onMessage);
     using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
@@ -247,14 +259,13 @@ describe("BrowserDocumentFrame", () => {
     );
     await using screen = await render(frame("1", first));
     const iframes = () => Array.from(screen.container.querySelectorAll("iframe"));
-    await vi.waitFor(() => expect(reports.map((report) => report.y)).toContain(1200));
+    expect(await firstScroll.promise).toBe(iframes()[0]!.contentWindow);
 
     await screen.rerender(frame("2", second));
     await vi.waitFor(() => expect(iframes().map((element) => element.src)).toEqual([second]));
     const shown = iframes()[0]!.contentWindow;
-    expect(
-      reports.filter((report) => report.source === shown).map((report) => report.y),
-      "the next revision was uncovered before it took the reader's position",
-    ).toContain(1200);
+    expect(restoredWhileCovered).toBe(shown);
+    // The scroll report is posted on the frame's next animation tick, after the restore ack.
+    expect(await secondScroll.promise).toBe(shown);
   });
 });

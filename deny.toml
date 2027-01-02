@@ -1,0 +1,47 @@
+[graph]
+all-features = false
+no-default-features = false
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  "OFL-1.1",
+]
+
+# Version-pinned permissive exceptions for unavoidable transitive crates in gpui-kit 1.1.0 /
+# canicode-server / canicode-desktop (global allowlist remains strictly the 11 frozen SPDX IDs).
+exceptions = [
+  { allow = [
+    "0BSD",
+  ], crate = "enum-iterator@2.3.0" },
+  { allow = [
+    "0BSD",
+  ], crate = "enum-iterator-derive@1.5.0" },
+  { allow = [
+    "BSL-1.0",
+  ], crate = "clipboard-win@5.5.0" },
+  { allow = [
+    "BSL-1.0",
+  ], crate = "error-code@3.4.0" },
+  { allow = [
+    "BSL-1.0",
+  ], crate = "xxhash-rust@0.8.21" },
+  { allow = [
+    "CDLA-Permissive-2.0",
+  ], crate = "webpki-roots@0.26.11" },
+  { allow = [
+    "CDLA-Permissive-2.0",
+  ], crate = "webpki-roots@1.0.12" },
+]

@@ -15,6 +15,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
+  ThreadGroupId,
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
@@ -44,6 +45,7 @@ import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
+  readThreadShells,
   useProjects,
   useQuietThreadShell,
 } from "../state/entities";
@@ -60,6 +62,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import { listProjectThreadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
@@ -124,19 +127,21 @@ export function useThreadActionMenu(input: {
     snoozeThread,
     unsnoozeThread,
     pinThread,
-    confirmAndUnpinThread,
+    unpinThread,
     setThreadAutoSettle,
     archiveThread,
     deleteThread,
     markThreadUnread,
     turnThreadIntoProject,
+    setThreadGroup,
+    groupThreads,
+    ungroupThreadGroup,
   } = useThreadActions();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
-  const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onError: (error) => failureToast(m(msg("Failed to copy path")), error),
@@ -199,6 +204,18 @@ export function useThreadActionMenu(input: {
         canReloadWorkspaceEnvironment:
           !updating && workspaceTarget !== null && canReloadWorkspaceEnvironment,
         canApproveEnvrc: !updating && canReviewEnvrc && workspaceSnapshot?.canApprove === true,
+        threadGroup: configLoaded
+          ? {
+              currentGroupId: thread.group?.id ?? null,
+              currentGroupTitle: thread.group?.title ?? null,
+              canRename: false,
+              projectGroups: listProjectThreadGroups(
+                readThreadShells(),
+                thread.environmentId,
+                thread.projectId,
+              ),
+            }
+          : null,
       },
       resolve,
     );
@@ -243,6 +260,42 @@ export function useThreadActionMenu(input: {
           failureToast(title, squashAtomCommandFailure(result));
         }
       };
+      if (action.startsWith("group:add:")) {
+        const groupId = ThreadGroupId.make(action.slice("group:add:".length));
+        await reportFailure(m(msg("Failed to group threads")), () =>
+          groupThreads({
+            environmentId: threadRef.environmentId,
+            threadIds: [threadRef.threadId],
+            groupId,
+          }),
+        );
+        return;
+      }
+      if (action === "group:new") {
+        await reportFailure(m(msg("Failed to group threads")), () =>
+          groupThreads({
+            environmentId: threadRef.environmentId,
+            threadIds: [threadRef.threadId],
+          }),
+        );
+        return;
+      }
+      if (action === "group:remove") {
+        await reportFailure(m(msg("Failed to remove thread from group")), () =>
+          setThreadGroup(threadRef, null),
+        );
+        return;
+      }
+      if (action === "group:ungroup" && thread.group != null) {
+        const groupId = thread.group.id;
+        await reportFailure(m(msg("Failed to ungroup threads")), () =>
+          ungroupThreadGroup({
+            environmentId: threadRef.environmentId,
+            groupId,
+          }),
+        );
+        return;
+      }
       switch (action) {
         case "reload-workspace-environment":
           if (workspaceTarget) void reloadWorkspaceEnvironment(workspaceTarget);
@@ -299,12 +352,9 @@ export function useThreadActionMenu(input: {
         case "pin":
           await reportFailure(m(msg("Failed to pin thread")), () => pinThread(threadRef));
           return;
-        case "unpin": {
-          await reportFailure(m(msg("Failed to unpin thread")), () =>
-            confirmAndUnpinThread(threadRef),
-          );
+        case "unpin":
+          await reportFailure(m(msg("Failed to unpin thread")), () => unpinThread(threadRef));
           return;
-        }
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
@@ -393,12 +443,6 @@ export function useThreadActionMenu(input: {
           });
           return;
         case "archive": {
-          if (confirmThreadArchive) {
-            const confirmed = await settlePromise(() =>
-              api.dialogs.confirm(m(msg`Archive thread "${{ title: thread.title }}"?`)),
-            );
-            if (confirmed._tag === "Failure" || !confirmed.value) return;
-          }
           let didArchive = false;
           const result = await archiveThread(threadRef, {
             onArchived: () => {

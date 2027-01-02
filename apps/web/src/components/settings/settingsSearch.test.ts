@@ -42,6 +42,24 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
 ];
 
 describe("searchSettings", () => {
+  it.each([
+    ["Effort display", "effort-display"],
+    ["HTML preview width", "html-preview-width"],
+    ["Show skills in slash menu", "skills-in-slash-menu"],
+    ["Unpin confirmation", "unpin-confirmation"],
+    ["Archive confirmation", "archive-confirmation"],
+  ])("omits the retired %s setting", (query, id) => {
+    expect(searchSettings(query).map((item) => item.id)).not.toContain(id);
+  });
+
+  it("still finds the remaining confirmations and layout controls", () => {
+    expect(searchSettings("confirmation").map((item) => item.id)).toEqual(
+      expect.arrayContaining(["delete-confirmation", "terminal-close-confirmation"]),
+    );
+    expect(searchSettings("chat width")[0]?.id).toBe("chat-width");
+    expect(searchSettings("rich text composer")[0]?.id).toBe("composer-rich-text");
+  });
+
   it("matches titles, sections, and remembered setting details", () => {
     expect(searchSettings("word", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("network", ITEMS).map((item) => item.id)).toEqual(["network-access"]);

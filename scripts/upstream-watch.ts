@@ -48,7 +48,7 @@ export type WatchConfig = {
 };
 
 type RefCursor = { tip: string; status: "active" | "rewritten" | "deleted" };
-type GhsaCursor = { latestUpdatedAt: string | null; seenIds: string[] };
+type GhsaCursor = { latestUpdatedAt: string | null; seenIds: string[]; historyComplete?: boolean };
 type Cursors = {
   refCursors: Record<string, Record<string, RefCursor>>;
   ghsaCursors: Record<string, GhsaCursor>;
@@ -251,11 +251,12 @@ function assertValidGhsaCursor(cursor: unknown): asserts cursor is GhsaCursor {
   if (!cursor || typeof cursor !== "object" || Array.isArray(cursor)) {
     throw new ScanFailure("invalid saved GHSA cursor");
   }
-  const { latestUpdatedAt, seenIds } = cursor as Partial<GhsaCursor>;
+  const { latestUpdatedAt, seenIds, historyComplete } = cursor as Partial<GhsaCursor>;
   if (latestUpdatedAt !== null && !isCanonicalIsoTimestamp(latestUpdatedAt)) {
     throw new ScanFailure("invalid saved GHSA cursor");
   }
   if (
+    (historyComplete !== undefined && typeof historyComplete !== "boolean") ||
     !Array.isArray(seenIds) ||
     (latestUpdatedAt === null && seenIds.length > 0) ||
     !seenIds.every((id) => typeof id === "string" && ghsaId.test(id))
@@ -277,7 +278,7 @@ export function reconcileGhsaCursor(prior: GhsaCursor, advisories: readonly Advi
   for (const advisory of latestById.values()) {
     if (
       prior.latestUpdatedAt &&
-      (advisory.updatedAt < prior.latestUpdatedAt ||
+      ((prior.historyComplete && advisory.updatedAt < prior.latestUpdatedAt) ||
         (advisory.updatedAt === prior.latestUpdatedAt && prior.seenIds.includes(advisory.id)))
     )
       continue;
@@ -288,7 +289,10 @@ export function reconcileGhsaCursor(prior: GhsaCursor, advisories: readonly Advi
     }
     if (advisory.updatedAt === latestUpdatedAt) seenIds.add(advisory.id);
   }
-  return { cursor: { latestUpdatedAt, seenIds: [...seenIds].sort() }, changed };
+  return {
+    cursor: { latestUpdatedAt, seenIds: [...seenIds].sort(), historyComplete: true },
+    changed,
+  };
 }
 
 class ScanFailure extends Error {}
@@ -518,7 +522,8 @@ async function fetchAdvisories(repo: string, request: typeof fetch, token: strin
     } catch {
       throw new ScanFailure("GHSA API request failed");
     }
-    if (!response.ok) throw new ScanFailure(`GHSA API request failed (HTTP ${response.status})`);
+    if (response.status !== 200)
+      throw new ScanFailure(`GHSA API request failed (HTTP ${response.status})`);
     const page: unknown = await response.json();
     if (!Array.isArray(page)) throw new ScanFailure("invalid GHSA API response");
     for (const entry of page) {
@@ -939,13 +944,12 @@ export async function scanUpstreams(
               }
               continue;
             }
-            if (mainPatches.has(patchId) || seen.has(patchId)) continue;
+            if (mainPatches.has(patchId)) continue;
             const owner = claims.get(patchId);
-            if (owner) {
-              if (!owner.also_seen_in.includes(repo)) owner.also_seen_in.push(repo);
-              continue;
-            }
+            if (owner && !owner.also_seen_in.includes(repo)) owner.also_seen_in.push(repo);
+            const duplicate = owner !== undefined || seen.has(patchId);
             const title = subjects.get(sha)!;
+            if (duplicate && !emergency(config, title)) continue;
             const files = git(mirror, [
               "diff-tree",
               "--root",
@@ -966,6 +970,8 @@ export async function scanUpstreams(
               (path) => patchHunks(commitPatch(mirror, sha, path), 1, path).get(path) ?? [],
             );
             if (!classification.relevantPaths.length) continue;
+            if (classification.severity === "P0") signature(sha, title);
+            if (duplicate) continue;
             seen.add(patchId);
             unique.set(sha, {
               sha,
@@ -975,9 +981,6 @@ export async function scanUpstreams(
               ...classification,
             });
           }
-        }
-        for (const member of unique.values()) {
-          if (member.severity === "P0") signature(member.sha, subjects.get(member.sha)!);
         }
         for (const unit of groupFork(mirror, repo, policy, mainRange, unique, references)) {
           batch.push(unit);

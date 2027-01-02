@@ -8,9 +8,9 @@
   "routes": [
     {
       "route_id": "primary",
-      "provider": "openai",
+      "provider": "openai-codex",
       "provider_model_id": "gpt-6.3-astra",
-      "display_model_id": "openai/gpt-6.3-astra",
+      "display_model_id": "openai-codex/gpt-6.3-astra",
       "allowed_roles": ["main", "coordinator", "leaf", "reviewer"],
       "allowed_efforts": ["medium", "high", "xhigh", "max", "persistent"],
       "requires_grant": ["max", "persistent"],
@@ -24,9 +24,9 @@
     },
     {
       "route_id": "budget",
-      "provider": "openai",
+      "provider": "openai-codex",
       "provider_model_id": "gpt-6.2-sol",
-      "display_model_id": "openai/gpt-6.2-sol",
+      "display_model_id": "openai-codex/gpt-6.2-sol",
       "allowed_roles": ["leaf"],
       "allowed_efforts": ["low", "medium"],
       "requires_grant": [],

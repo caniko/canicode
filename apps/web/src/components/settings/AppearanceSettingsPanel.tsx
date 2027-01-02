@@ -5,8 +5,6 @@ import {
   DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE,
   DEFAULT_UNIFIED_SETTINGS,
   type ChatWidth,
-  type HtmlPreviewWidth,
-  type EffortDisplay,
   type EnvironmentIdentificationMode,
   MAX_APPEARANCE_CONTRAST,
   MAX_GLASS_OPACITY,
@@ -80,17 +78,6 @@ const CHAT_WIDTH_LABELS: Record<ChatWidth, string | Msg> = {
   comfortable: msg("Comfortable"),
   wide: msg("Wide"),
   full: msg({ context: "chat width" })`Full`,
-};
-
-const HTML_PREVIEW_WIDTH_LABELS: Record<HtmlPreviewWidth, string | Msg> = {
-  chat: msg({ context: "HTML preview width" })`Match chat`,
-  wide: CHAT_WIDTH_LABELS.wide,
-  full: CHAT_WIDTH_LABELS.full,
-};
-
-const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string | Msg> = {
-  label: msg({ context: "show effort as a word" })`Word`,
-  bars: msg({ context: "show effort as bars" })`Bars`,
 };
 
 export function AppearanceSettingsPanel() {
@@ -302,81 +289,8 @@ export function AppearanceSettingsPanel() {
             </div>
           }
         />
-        <SettingsRow
-          {...searchableSetting("html-preview-width")}
-          description={gt`Let HTML previews in a chat grow wider than its messages, which stay centered.`}
-          resetAction={
-            settings.htmlPreviewWidth !== DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset HTML preview width to default`}
-                onClick={() =>
-                  updateSettings({ htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.htmlPreviewWidth}
-                onValueChange={(value) => {
-                  if (value === "chat" || value === "wide" || value === "full")
-                    updateSettings({ htmlPreviewWidth: value });
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-full min-w-0"
-                  aria-label={gt`HTML preview width`}
-                >
-                  <SelectValue>
-                    {m(HTML_PREVIEW_WIDTH_LABELS[settings.htmlPreviewWidth])}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="chat">{gt`Match chat (default)`}</SelectItem>
-                  <SelectItem value="wide">{m(HTML_PREVIEW_WIDTH_LABELS.wide)}</SelectItem>
-                  <SelectItem value="full">{m(HTML_PREVIEW_WIDTH_LABELS.full)}</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
-        <SettingsRow
-          {...searchableSetting("effort-display")}
-          description={gt`Show reasoning effort in the composer as its name, such as High, or as bars.`}
-          resetAction={
-            settings.effortDisplay !== DEFAULT_UNIFIED_SETTINGS.effortDisplay ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset effort display to default`}
-                onClick={() =>
-                  updateSettings({ effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay })
-                }
-              />
-            ) : null
-          }
-          control={
-            <div className="w-full sm:w-40">
-              <Select
-                value={settings.effortDisplay}
-                onValueChange={(value) => {
-                  if (value === "bars" || value === "label")
-                    updateSettings({ effortDisplay: value });
-                }}
-              >
-                <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Effort display`}>
-                  <SelectValue>{m(EFFORT_DISPLAY_LABELS[settings.effortDisplay])}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="label">{gt`Word (default)`}</SelectItem>
-                  <SelectItem value="bars">{m(EFFORT_DISPLAY_LABELS.bars)}</SelectItem>
-                </SelectPopup>
-              </Select>
-            </div>
-          }
-        />
         <SettingsRow
           {...searchableSetting("math-rendering")}
           description={gt`Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.`}

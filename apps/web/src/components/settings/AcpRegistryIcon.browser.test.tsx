@@ -25,7 +25,9 @@ it("displays an inline registry SVG as an image, not injectable SVG markup", asy
       iconDataUrl: icon,
     }),
   ]);
-  await using screen = await render(<AcpRegistryAgentIcon icon={entry?.acpRegistryIconUrl ?? null} />);
+  await using screen = await render(
+    <AcpRegistryAgentIcon icon={entry?.acpRegistryIconUrl ?? null} />,
+  );
   await expect.poll(() => screen.container.querySelector("img")?.naturalWidth).toBe(1);
   expect(screen.container.querySelector("img")?.getAttribute("src")).toBe(icon);
   expect(screen.container.querySelector("#overlay-art")).toBeNull();

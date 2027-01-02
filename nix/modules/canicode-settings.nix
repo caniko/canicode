@@ -13,6 +13,18 @@
         inherit type;
         description = "Canicode ${name}. Leave unset to preserve the application's value.";
       });
+  # Freeform options accept future keys, but must not restore retired preferences.
+  retiredSettings = [
+    "githubStarPromptDismissed"
+    "effortDisplay"
+    "htmlPreviewWidth"
+    "showSkillsInSlashMenu"
+    "confirmThreadUnpin"
+    "confirmThreadArchive"
+    "threadDetailsUsageEnabled"
+    "voiceMicrophone"
+    "pullRequestMergeMethodOverrides"
+  ];
   # Structured settings (including provider-specific options) use their native JSON shape.
   # Keep unknown fields usable with newer clients.
   settings = declared: description:
@@ -32,7 +44,7 @@
           };
       });
       default = {};
-      apply = values: removeAttrs values (["_unset"] ++ values._unset);
+      apply = values: removeAttrs values (["_unset"] ++ values._unset ++ retiredSettings);
       inherit description;
     };
   hostId = types.addCheck (types.strMatching "[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}") (s: s != "local");
@@ -71,7 +83,6 @@
       "enableAgentDeviceAccess"
       "enableDeviceSupport"
       "deviceOnboardingCompleted"
-      "githubStarPromptDismissed"
       "simlockDeviceHostsEnabled"
       "compactIdleThreads"
       "snoozeLimitedThreads"
@@ -168,23 +179,18 @@
       "browserRecordingShowKeyPresses"
       "browserRecordingShowMousePresses"
       "browserAutoShowFloatingPreview"
-      "confirmThreadArchive"
       "confirmTerminalClose"
       "confirmThreadDelete"
-      "confirmThreadUnpin"
       "diffFilesCollapsed"
       "diffIgnoreWhitespace"
       "fontSmoothing"
-      "githubStarPromptDismissed"
       "persistComposerContextStrip"
       "pullRequestLinksOpenInApp"
       "composerRichTextEnabled"
       "proactivePanelsEnabled"
-      "showSkillsInSlashMenu"
       "boringSidebarEnabled"
       "boringSidebarMultilineRows"
       "screenReaderWindowTitle"
-      "threadDetailsUsageEnabled"
       "sidebarWorkingShelfEnabled"
       "speechTranslateToEnglish"
       "speechSilenceFiltering"
@@ -203,8 +209,6 @@
       "notificationMode"
       "diffColorScheme"
       "chatWidth"
-      "htmlPreviewWidth"
-      "effortDisplay"
       "browserDefaultAppearance"
       "browserLinkTarget"
       "browserSearchEngine"
@@ -225,7 +229,6 @@
       "sidebarProjectSortOrder"
       "sidebarThreadSortOrder"
       "timestampFormat"
-      "voiceMicrophone"
       "voiceShortcutMode"
       "speechLanguage"
       "speechCorrectionWord"
@@ -242,7 +245,7 @@
     // fields (types.enum [0.25 0.33 0.5 0.67 0.75 0.8 0.9 1 1.1 1.25 1.5 1.75 2 2.5 3 4 5]) ["browserDefaultZoomFactor"]
     // fields (types.enum [30 60]) ["browserRecordingFrameRate"]
     // fields (types.listOf json) ["browserProfiles" "favorites" "threadDetailsOrder" "voiceMicrophones" "speechCustomWords"]
-    // fields (types.attrsOf json) ["loadBalancingWeights" "browserDefaultViewport" "providerModelPreferences" "pullRequestMergeMethodOverrides" "threadDetailsItems" "sidebarRowLayout" "sidebarProjectGroupingOverrides" "speechPostProcessingPrompt" "snapShotShortcut"]
+    // fields (types.attrsOf json) ["loadBalancingWeights" "browserDefaultViewport" "providerModelPreferences" "threadDetailsItems" "sidebarRowLayout" "sidebarProjectGroupingOverrides" "speechPostProcessingPrompt" "snapShotShortcut"]
     // fields (types.either types.bool (types.enum ["direct" "hold" "double-click"])) ["confirmQuit"];
   # DEVICE_LOCAL_CLIENT_SETTING_KEYS in packages/contracts/src/settings.ts.
   localKeys = [
@@ -277,7 +280,7 @@
   declarations = {
     inherit (cfg) settings settingsFile keybindings themes fleetDefaultModelSelection modelSeed;
     clientSettings = removeAttrs cfg.clientSettings localKeys;
-    inherit localSettings reservedThemes;
+    inherit localSettings reservedThemes retiredSettings;
   };
   configured = cfg.fleetDefaultModelSelection != null || cfg.settings != {} || cfg.settingsFile != null || cfg.clientSettings != {} || cfg.keybindings != null || cfg.themes != {};
   manifest = pkgs.writeText "canicode-settings.json" (builtins.toJSON declarations);

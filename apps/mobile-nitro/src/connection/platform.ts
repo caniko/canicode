@@ -4,7 +4,11 @@ import {
   Connectivity,
   Wakeups,
 } from "@t3tools/client-runtime/connection";
-import { ClientCapabilities, PlatformConnectionSource } from "@t3tools/client-runtime/platform";
+import {
+  ClientCapabilities,
+  Persistence,
+  PlatformConnectionSource,
+} from "@t3tools/client-runtime/platform";
 import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -27,6 +31,7 @@ import {
   onNetworkPathChange,
 } from "../platform/deviceSignals.ts";
 import { appAtomRegistry } from "../state/registry.ts";
+import { clearComposerDraftsForEnvironment } from "../state/composerDrafts.ts";
 import { resolveNitroApplicationActiveWakeup } from "./appStateWakeups.ts";
 import * as EnvironmentCache from "./cache.ts";
 
@@ -204,11 +209,23 @@ const layerPlatformConnectionSource = Layer.succeed(
   PlatformConnectionSource.PlatformConnectionSource.of({ registrations: Stream.empty }),
 );
 
+const layerEnvironmentOwnedDataCleanup = Layer.succeed(
+  Persistence.EnvironmentOwnedDataCleanup,
+  Persistence.EnvironmentOwnedDataCleanup.of({
+    clear: Effect.fn("Persistence.EnvironmentOwnedDataCleanup.clear")(function (environmentId) {
+      return Effect.promise(() =>
+        clearComposerDraftsForEnvironment(environmentId).catch(() => undefined),
+      );
+    }),
+  }),
+);
+
 export const layer = Layer.mergeAll(
   layerConnectivity,
   layerWakeups,
   layerCapabilities,
   layerPlatformConnectionSource,
+  layerEnvironmentOwnedDataCleanup,
   EnvironmentCache.layer,
   EnvironmentCache.queryStoreLayer,
 );

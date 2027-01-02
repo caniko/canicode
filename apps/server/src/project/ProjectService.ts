@@ -45,7 +45,10 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ExecutionPlans from "../persistence/ExecutionPlans.ts";
+import * as DeleteGuards from "../persistence/Services/DeleteGuards.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -239,10 +242,12 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const threadProjections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
+  const sql = yield* SqlClient.SqlClient;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const executionPlans = yield* ExecutionPlans.ExecutionPlansRepository;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const isWindows = (yield* HostProcess.Platform) === "win32";
@@ -922,6 +927,50 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
     if (projectThreads.length > 0 && input.force !== true) {
       return yield* new ProjectNotEmptyError({ projectId });
     }
+    const protectedDeletion = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const storedThreads = yield* sql<{ readonly threadId: string }>`
+          SELECT thread_id AS "threadId" FROM orchestration_v2_projection_threads
+          WHERE project_id = ${projectId}
+        `;
+          const deletingThreadIds = yield* DeleteGuards.threadDeletionClosure(sql, [
+            ...new Set([
+              ...projectThreads.map((thread) => thread.id),
+              ...storedThreads.map((row) => row.threadId),
+            ]),
+          ]);
+          const projectProtected = yield* DeleteGuards.hasProtectedProjectP5Rows(sql, projectId);
+          const threadProtected = yield* DeleteGuards.hasProtectedThreadP5Rows(
+            sql,
+            deletingThreadIds,
+          );
+          if (projectProtected) return "project" as const;
+          if (threadProtected) return "thread" as const;
+          return undefined;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectOperationError({
+              operation: "delete-thread",
+              projectId,
+              cause,
+            }),
+        ),
+      );
+    if (protectedDeletion !== undefined) {
+      return yield* new ProjectOperationError({
+        operation: "delete-thread",
+        projectId,
+        cause: new Error(
+          protectedDeletion === "project"
+            ? "Project deletion is blocked by protected execution plans or runs."
+            : "Project deletion is blocked by protected thread execution evidence.",
+        ),
+      });
+    }
     // Delete children durably before the project so a failed cascade can be retried.
     yield* Effect.forEach(
       projectThreads,
@@ -974,6 +1023,14 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
       }
+      // Replaying an accepted delete can finish a purge that failed after the commit.
+      yield* executionPlans
+        .purgeForDeletedProject(projectId)
+        .pipe(
+          Effect.catchCause(() =>
+            Effect.logWarning(`Failed to purge execution plans for deleted project ${projectId}.`),
+          ),
+        );
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);
     },
@@ -1211,9 +1268,15 @@ const makeWithWriteLock = Effect.fnUntraced(function* (
   return service;
 });
 
-export const make = Effect.flatMap(KeyedLock.make<ProjectId>(), makeWithWriteLock);
+export const make = Effect.flatMap(KeyedLock.make<ProjectId>(), makeWithWriteLock).pipe(
+  Effect.provide(ExecutionPlans.layer),
+);
 
 export const layer = Layer.effect(
   ProjectService,
   Effect.flatMap(ProjectWriteLock, makeWithWriteLock),
-).pipe(Layer.provide(layerWriteLock), Layer.provide(ThreadCommandExecutor.layer));
+).pipe(
+  Layer.provide(layerWriteLock),
+  Layer.provide(ThreadCommandExecutor.layer),
+  Layer.provide(ExecutionPlans.layer),
+);

@@ -9,6 +9,7 @@ import { act, render } from "../../test/render";
 import { CommandPalette } from "./CommandPalette";
 import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId } from "../composerDraftStore";
+import { backgroundTasks } from "../state/backgroundTasks";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
 import { projectEnvironment } from "../state/projects";
@@ -56,8 +57,11 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
 
 vi.mock("@effect/atom-react", async (original) => ({
   ...(await original<typeof import("@effect/atom-react")>()),
-  useAtomValue: (atom: unknown) =>
-    atom === primaryServerKeybindingsAtom ? DEFAULT_RESOLVED_KEYBINDINGS : [],
+  useAtomValue: (atom: unknown) => {
+    if (atom === primaryServerKeybindingsAtom) return DEFAULT_RESOLVED_KEYBINDINGS;
+    if (atom === backgroundTasks.list) return { active: [], recent: [] };
+    return [];
+  },
 }));
 vi.mock("../hooks/useTheme", () => ({
   useRenderedAppearance: () => "light",

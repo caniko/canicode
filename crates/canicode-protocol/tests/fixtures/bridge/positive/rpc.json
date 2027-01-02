@@ -1,0 +1,186 @@
+{
+  "clientFrames": [
+    {
+      "_tag": "Request",
+      "id": "req-1",
+      "tag": "server.getConfig",
+      "payload": {},
+      "headers": [
+        [
+          "x-t3-orchestration-protocol",
+          "2"
+        ]
+      ]
+    },
+    {
+      "_tag": "Ack",
+      "requestId": 42
+    },
+    {
+      "_tag": "Interrupt",
+      "requestId": "req-1"
+    },
+    {
+      "_tag": "Ping"
+    },
+    {
+      "_tag": "Eof"
+    }
+  ],
+  "serverFrames": [
+    {
+      "_tag": "Chunk",
+      "requestId": "req-1",
+      "values": [
+        {
+          "kind": "synchronized"
+        }
+      ]
+    },
+    {
+      "_tag": "Exit",
+      "requestId": "req-1",
+      "exit": {
+        "_tag": "Success",
+        "value": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "_tag": "Exit",
+      "requestId": "req-2",
+      "exit": {
+        "_tag": "Failure",
+        "cause": [
+          {
+            "_tag": "Fail",
+            "error": {
+              "_tag": "EnvironmentAuthorizationError",
+              "message": "Denied",
+              "requiredScope": "orchestration:operate"
+            }
+          },
+          {
+            "_tag": "Interrupt",
+            "fiberId": null
+          }
+        ]
+      }
+    },
+    {
+      "_tag": "Defect",
+      "defect": {
+        "message": "Synthetic transport defect"
+      }
+    },
+    {
+      "_tag": "Pong"
+    }
+  ],
+  "terminalOpen": {
+    "threadId": "thread-1",
+    "terminalId": "term-1",
+    "cwd": "/workspace/example",
+    "worktreePath": null,
+    "cols": 120,
+    "rows": 40,
+    "env": {
+      "TERM": "xterm-256color"
+    },
+    "providerInstanceId": "ohmypi",
+    "stopOnSettle": true
+  },
+  "terminalWriteNormal": {
+    "threadId": "thread-1",
+    "terminalId": "term-1",
+    "data": "ls -la\n",
+    "plainWrite": "start",
+    "expectedPid": 1234
+  },
+  "terminalWriteAbort": {
+    "threadId": "thread-1",
+    "terminalId": "term-1",
+    "data": "",
+    "plainWrite": "abort"
+  },
+  "terminalResize": {
+    "threadId": "thread-1",
+    "terminalId": "term-1",
+    "cols": 1000,
+    "rows": 500
+  },
+  "terminalAttachEvents": [
+    {
+      "type": "snapshot",
+      "snapshot": {
+        "threadId": "thread-1",
+        "terminalId": "term-1",
+        "cwd": "/workspace/example",
+        "worktreePath": null,
+        "status": "running",
+        "pid": 1234,
+        "history": "hello\n",
+        "historySequenceState": 1,
+        "exitCode": null,
+        "exitSignal": null,
+        "label": "bash",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "cols": 120,
+        "rows": 40
+      }
+    },
+    {
+      "type": "output",
+      "threadId": "thread-1",
+      "terminalId": "term-1",
+      "sequence": 1,
+      "data": "done\n"
+    },
+    {
+      "type": "activity",
+      "threadId": "thread-1",
+      "terminalId": "term-1",
+      "sequence": 2,
+      "hasRunningSubprocess": false,
+      "label": "idle",
+      "cols": 120,
+      "rows": 40
+    }
+  ],
+  "assetUrl": {
+    "relativeUrl": "/api/assets/tok.sig/diagram%201.png",
+    "expiresAt": 10000
+  },
+  "uploadUrl": {
+    "relativeUrl": "/api/attachments/upload/tok.sig",
+    "expiresAt": 10000,
+    "attachmentId": "att-1"
+  },
+  "lifecycleEvent": {
+    "version": 1,
+    "sequence": 0,
+    "type": "ready",
+    "payload": {
+      "at": "2026-12-26T10:00:00Z",
+      "environment": {
+        "environmentId": "env-1",
+        "label": "Local",
+        "platform": {
+          "os": "linux",
+          "arch": "x64"
+        },
+        "serverVersion": "0.1.14",
+        "capabilities": {
+          "repositoryIdentity": true
+        }
+      },
+      "updateOutcome": {
+        "id": "upd-1",
+        "fromVersion": "0.1.13",
+        "targetVersion": "0.1.14",
+        "status": "committed"
+      }
+    }
+  }
+}

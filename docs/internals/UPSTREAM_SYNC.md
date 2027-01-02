@@ -56,15 +56,15 @@ Canicode separates fork-unique maintenance from upstream `t3code` stable-tag upg
 
 ## Qualify the exact candidate
 
-Run `nix flake check --no-update-lock-file` after the flake wires in `nix/checks.nix`. Pass the shipped package outputs to the check module and supply `packages.canicode-server` or `serverEntry` for the runtime gate. Run the same checks directly to diagnose failures:
+Run `nix flake check --no-update-lock-file` against the exact candidate. To diagnose individual failures:
 
 ```bash
 scripts/guardrails/check-banned-endpoints.sh
 scripts/guardrails/check-banned-endpoints.sh -- /path/to/unpacked-release
-node scripts/guardrails/check-mobile-contract.ts
+cargo test --locked -p canicode-mobile-ffi --test mobile_contract
 scripts/guardrails/check-piying-features.sh --require-manifests
 scripts/guardrails/check-zero-bloat.sh
-scripts/guardrails/check-zero-egress.sh --server-cmd /path/to/packaged/canicode
+nix build --no-link --no-update-lock-file .#checks.x86_64-linux.zero-egress
 ```
 
-Scan unpacked release contents as well as source: searching an archive's compressed bytes is not a bundle scan. The scanner exempts documentation, test fixtures and the generated Expo schema; there are no blanket JSON or package-manifest exemptions. The Piying Nix check reads manifests and locks without fetching; run the direct check with Cargo and a populated offline cache to verify feature resolution. The egress smoke uses fresh state and a Node preload in the Nix sandbox. Outside Nix it also uses an isolated network namespace when available. Preload-only results cover Node network calls, not native subprocess networking.
+Scan unpacked release contents as well as source: searching an archive's compressed bytes is not a bundle scan. The scanner exempts documentation, test fixtures and the generated Expo schema; there are no blanket JSON or package-manifest exemptions. The Piying Nix check reads manifests and locks without fetching; run the direct check with Cargo and a populated offline cache to verify feature resolution. The Rust egress check traces socket calls in an isolated VM. The legacy Node preload smoke does not cover native subprocess networking.

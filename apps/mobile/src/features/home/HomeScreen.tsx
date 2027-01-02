@@ -83,6 +83,7 @@ import { useThreadRowLayout } from "../threads/thread-row-layout";
 import {
   ThreadListV2PendingRow,
   ThreadListV2Row,
+  ThreadListV2GroupHeader,
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
   ThreadListV2SnoozedShelfHeader,
@@ -466,6 +467,17 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const reveal = props.searchQuery.trim() === "" ? props.reveal : null;
+  const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleThreadGroup = (groupKey: string) => {
+    setCollapsedGroupKeys((current) => {
+      const next = new Set(current);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
@@ -500,6 +512,7 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey: reveal?.threadKey ?? selectedThreadKey,
+    collapsedThreadGroupKeys: collapsedGroupKeys,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -627,6 +640,19 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
+    if (item.type === "v2-thread-group") {
+      return (
+        <ThreadListV2GroupHeader
+          environmentId={item.environmentId}
+          groupId={item.groupId}
+          title={item.title}
+          count={item.count}
+          expanded={item.expanded}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          onToggle={() => toggleThreadGroup(item.groupKey)}
+        />
+      );
+    }
     const thread = item.item.thread;
     const rowPermissions =
       rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
@@ -642,6 +668,7 @@ export function HomeScreen(props: HomeScreenProps) {
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
+        grouped={item.grouped === true}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute}
         resolvedSnoozePresets={

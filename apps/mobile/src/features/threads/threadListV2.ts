@@ -17,6 +17,8 @@ import {
   threadSearchMatchKey,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
+import { clusterSectionThreads } from "@t3tools/client-runtime/state/thread-groups";
+import type { ThreadGroupId } from "@t3tools/contracts";
 import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   createMemoizedSettledThreadSorter,
@@ -405,6 +407,7 @@ export interface ThreadListV2ThreadListItem {
   readonly hasQueuedMessages: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly grouped?: boolean;
 }
 
 export interface ThreadListV2PendingListItem {
@@ -440,8 +443,22 @@ export interface ThreadListV2SettledShelfListItem {
   readonly disabled: boolean;
 }
 
+export interface ThreadListV2ThreadGroupHeaderListItem {
+  readonly type: "v2-thread-group";
+  readonly key: string;
+  readonly groupKey: string;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly groupId: ThreadGroupId;
+  readonly title: string | null;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly section: "pinned" | "active";
+}
+
 export type ThreadListV2ListItem =
   | ThreadListV2ThreadListItem
+  | ThreadListV2ThreadGroupHeaderListItem
   | ThreadListV2PendingListItem
   | ThreadListV2WorkingShelfListItem
   | ThreadListV2SnoozedShelfListItem
@@ -452,6 +469,7 @@ export function isThreadListV2ListItem(value: {
 }): value is ThreadListV2ListItem {
   return (
     value.type === "v2-thread" ||
+    value.type === "v2-thread-group" ||
     value.type === "v2-pending" ||
     value.type === "v2-working-shelf" ||
     value.type === "v2-snoozed-shelf" ||
@@ -480,7 +498,18 @@ export function threadListV2ListItemsAreEqual(
         previous.showTrailingDivider === item.showTrailingDivider &&
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.canMoveUp === item.canMoveUp &&
-        previous.canMoveDown === item.canMoveDown
+        previous.canMoveDown === item.canMoveDown &&
+        previous.grouped === item.grouped
+      );
+    case "v2-thread-group":
+      return (
+        previous.type === "v2-thread-group" &&
+        previous.key === item.key &&
+        previous.groupKey === item.groupKey &&
+        previous.title === item.title &&
+        previous.count === item.count &&
+        previous.expanded === item.expanded &&
+        previous.section === item.section
       );
     case "v2-pending":
       return (
@@ -554,6 +583,7 @@ export function buildThreadListV2ListItems(input: {
   readonly queuedThreadKeys?: ReadonlySet<string>;
   readonly moveAvailability?: ReadonlyMap<string, ThreadMoveAvailability>;
   readonly shelfPreferencesLoading?: boolean;
+  readonly collapsedThreadGroupKeys?: ReadonlySet<string>;
   readonly resolve?: MessageResolver;
 }): ThreadListV2ListItem[] {
   const resolve = input.resolve ?? m;
@@ -605,7 +635,55 @@ export function buildThreadListV2ListItems(input: {
   const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
-  const result: ThreadListV2ListItem[] = [...pendingItems, ...threadItems.slice(0, activeEnd)];
+  const collapsedGroups = input.collapsedThreadGroupKeys;
+  const clusterCardSection = (
+    entries: ReadonlyArray<ThreadListV2ThreadListItem>,
+    section: "pinned" | "active",
+  ): ThreadListV2ListItem[] => {
+    if (!entries.some((entry) => entry.item.thread.group != null)) {
+      return [...entries];
+    }
+    const entryByKey = new Map(
+      entries.map((entry) => [`${entry.item.thread.environmentId}:${entry.item.thread.id}`, entry]),
+    );
+    const clusters = clusterSectionThreads(entries.map((entry) => entry.item.thread));
+    const out: ThreadListV2ListItem[] = [];
+    for (const cluster of clusters) {
+      if (cluster.kind === "thread") {
+        const entry = entryByKey.get(`${cluster.thread.environmentId}:${cluster.thread.id}`);
+        if (entry) out.push(entry);
+        continue;
+      }
+      const expanded = !(collapsedGroups?.has(cluster.key) ?? false);
+      out.push({
+        type: "v2-thread-group",
+        key: `v2-thread-group:${section}:${cluster.key}`,
+        groupKey: cluster.key,
+        environmentId: cluster.environmentId,
+        projectId: cluster.projectId,
+        groupId: cluster.groupId,
+        title: cluster.title,
+        count: cluster.threads.length,
+        expanded,
+        section,
+      });
+      if (expanded) {
+        for (const member of cluster.threads) {
+          const entry = entryByKey.get(`${member.environmentId}:${member.id}`);
+          if (entry) out.push({ ...entry, grouped: true });
+        }
+      }
+    }
+    return out;
+  };
+  const topThreads = threadItems.slice(0, activeEnd) as ThreadListV2ThreadListItem[];
+  const pinnedTop = topThreads.filter((entry) => entry.item.pinned);
+  const activeTop = topThreads.filter((entry) => !entry.item.pinned);
+  const result: ThreadListV2ListItem[] = [
+    ...pendingItems,
+    ...clusterCardSection(pinnedTop, "pinned"),
+    ...clusterCardSection(activeTop, "active"),
+  ];
   const shelfDisabled = input.shelfPreferencesLoading === true;
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({

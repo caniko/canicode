@@ -1,9 +1,22 @@
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import {
+  ClientSettingsSyncSnapshot,
+  DEFAULT_CLIENT_SETTINGS,
+  type ClientSettings,
+  type ClientSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { AsyncResult } from "effect/reactivity";
+import * as Schema from "effect/Schema";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const persistenceMocks = vi.hoisted(() => ({
-  getClientSettings: vi.fn<() => Promise<ClientSettings | null>>(),
+  getClientSettings: vi.fn<() => Promise<unknown>>(),
   setClientSettings: vi.fn<(settings: ClientSettings) => Promise<void>>(),
 }));
 
@@ -20,6 +33,8 @@ import {
   persistClientSettingsPatch,
   persistClientSettingsUpdate,
   prepareModelPreferencesPatch,
+  splitPatch,
+  startClientSettingsSync,
 } from "./useSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 
@@ -33,6 +48,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const retiredSettings = {
+  effortDisplay: "bars",
+  htmlPreviewWidth: "full",
+  showSkillsInSlashMenu: false,
+  confirmThreadUnpin: true,
+  confirmThreadArchive: true,
+  githubStarPromptDismissed: true,
+  pullRequestMergeMethodOverrides: { alpha: "rebase", beta: "merge" },
+  threadDetailsUsageEnabled: true,
+  voiceMicrophone: "old-mic",
+};
+
 describe("client settings hydration", () => {
   const savedSettings = {
     ...DEFAULT_CLIENT_SETTINGS,
@@ -41,6 +68,50 @@ describe("client settings hydration", () => {
   };
   const onboardingCompletedAt = "2026-09-05T12:00:00.000Z";
   const complete = (current: ClientSettings) => ({ ...current, onboardingCompletedAt });
+
+  it.each([true, false])("migrates usage %s and a device id only on load", async (usage) => {
+    persistenceMocks.getClientSettings.mockResolvedValue({
+      ...retiredSettings,
+      threadDetailsUsageEnabled: usage,
+      confirmQuit: false,
+    });
+    await ensureClientSettingsHydrated();
+
+    const migrated = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      confirmQuit: "direct",
+      threadDetailsItems: { usage },
+      voiceMicrophones: [{ kind: "device", deviceId: "old-mic", label: "" }],
+    };
+    expect(getClientSettings()).toStrictEqual(migrated);
+    expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
+
+    const save = persistClientSettingsPatch({ ...retiredSettings, wordWrap: false });
+    const saved = { ...migrated, wordWrap: false };
+    expect(getClientSettings()).toStrictEqual(saved);
+    await save;
+    expect(persistenceMocks.setClientSettings).toHaveBeenCalledExactlyOnceWith(saved);
+  });
+
+  it.each([
+    {
+      threadDetailsItems: { usage: false, futureItem: true },
+      voiceMicrophones: [{ kind: "default" }, { kind: "device", deviceId: "usb", label: "USB" }],
+    },
+    { threadDetailsItems: { futureItem: true }, voiceMicrophones: [] },
+    { threadDetailsItems: {}, voiceMicrophones: [] },
+  ])("honors explicit canonical preferences and resets: %j", async (canonical) => {
+    persistenceMocks.getClientSettings.mockResolvedValue({ ...retiredSettings, ...canonical });
+    await ensureClientSettingsHydrated();
+    expect(getClientSettings()).toStrictEqual({ ...DEFAULT_CLIENT_SETTINGS, ...canonical });
+    expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("keeps the system default for an empty legacy device id", async () => {
+    persistenceMocks.getClientSettings.mockResolvedValue({ voiceMicrophone: "" });
+    await ensureClientSettingsHydrated();
+    expect(getClientSettings().voiceMicrophones).toEqual([]);
+  });
 
   it("waits for saved model preferences before applying the first server edit", async () => {
     const provider = ProviderInstanceId.make("codex_work");
@@ -113,6 +184,19 @@ describe("client settings hydration", () => {
 });
 
 describe("persistClientSettingsPatch", () => {
+  it("ignores retired-only patches and filters stale full-snapshot writers", async () => {
+    await persistClientSettingsPatch(retiredSettings as ClientSettingsPatch);
+    expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
+
+    const next = await persistClientSettingsUpdate((current) => ({
+      ...current,
+      ...retiredSettings,
+      confirmQuit: "double-click",
+    }));
+    expect(next).toStrictEqual({ ...DEFAULT_CLIENT_SETTINGS, confirmQuit: "double-click" });
+    expect(persistenceMocks.setClientSettings).toHaveBeenCalledExactlyOnceWith(next);
+  });
+
   it("waits for settings writes in request order", async () => {
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
     let finishFirst!: () => void;
@@ -142,13 +226,52 @@ describe("persistClientSettingsPatch", () => {
     expect(persistenceMocks.setClientSettings).toHaveBeenNthCalledWith(2, secondSettings);
   });
 
-  // regression: #35010 a save in one tab reverted settings another tab saved after it loaded
-  it("keeps a setting another tab saved after this tab loaded", async () => {
+  const reset = { threadDetailsItems: {}, voiceMicrophones: [] };
+  const selected = {
+    threadDetailsItems: { usage: false },
+    voiceMicrophones: [{ kind: "default" }],
+  };
+
+  it.each([reset, selected])("survives a stale-tab overwrite and reload: %j", async (local) => {
     vi.stubGlobal("window", new EventTarget());
     try {
+      let stored: unknown = local;
+      persistenceMocks.getClientSettings.mockImplementation(async () => stored);
+      persistenceMocks.setClientSettings.mockImplementation(async (settings) => {
+        stored = settings;
+      });
+      await ensureClientSettingsHydrated();
+      stored = { ...retiredSettings, wordWrap: false };
+      window.dispatchEvent(
+        Object.assign(new Event("storage"), { key: "t3code:client-settings:v1" }),
+      );
+      const expected = { ...DEFAULT_CLIENT_SETTINGS, ...local, wordWrap: false };
+      await vi.waitFor(() => expect(stored).toStrictEqual(expected));
+      __resetClientSettingsPersistenceForTests();
+      await ensureClientSettingsHydrated();
+      expect(getClientSettings()).toStrictEqual(expected);
+      expect(persistenceMocks.setClientSettings).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // regression: #35010 a save in one tab reverted settings another tab saved after it loaded
+  it.each([
+    [reset, {}, reset],
+    [selected, {}, selected],
+    [selected, reset, reset],
+  ])("keeps other-tab edits but ignores legacy fields (%#)", async (local, incoming, expected) => {
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      persistenceMocks.getClientSettings.mockResolvedValueOnce(local);
       await ensureClientSettingsHydrated();
       const otherTabSettings = { ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "12-hour" as const };
-      persistenceMocks.getClientSettings.mockResolvedValue(otherTabSettings);
+      persistenceMocks.getClientSettings.mockResolvedValue({
+        ...retiredSettings,
+        ...incoming,
+        timestampFormat: "12-hour",
+      });
       window.dispatchEvent(
         Object.assign(new Event("storage"), { key: "t3code:client-settings:v1" }),
       );
@@ -157,6 +280,7 @@ describe("persistClientSettingsPatch", () => {
 
       expect(persistenceMocks.setClientSettings).toHaveBeenLastCalledWith({
         ...otherTabSettings,
+        ...expected,
         wordWrap: false,
       });
     } finally {
@@ -165,7 +289,104 @@ describe("persistClientSettingsPatch", () => {
   });
 });
 
+const decodeSyncSnapshot = Schema.decodeUnknownSync(ClientSettingsSyncSnapshot);
+
+describe("client settings sync", () => {
+  it.each([
+    { decode: false, wordWrap: true, canonical: {} },
+    { decode: false, wordWrap: false, canonical: {} },
+    { decode: true, wordWrap: false, canonical: {} },
+    { decode: true, wordWrap: true, canonical: { threadDetailsItems: {}, voiceMicrophones: [] } },
+  ])("applies only explicit synced preferences: %j", async ({ decode, wordWrap, canonical }) => {
+    const local = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      confirmQuit: "direct",
+      threadDetailsItems: { usage: false },
+      voiceMicrophones: [{ kind: "default" }],
+    };
+    persistenceMocks.getClientSettings.mockResolvedValue(local);
+    vi.spyOn(appAtomRegistry, "subscribe").mockReturnValueOnce(() => {});
+    const snapshot = {
+      seeded: true,
+      settings: { ...retiredSettings, confirmQuit: "hold", wordWrap, ...canonical },
+    };
+    vi.spyOn(appAtomRegistry, "get").mockReturnValueOnce({
+      environmentId: EnvironmentId.make("primary"),
+      result: AsyncResult.success(decode ? decodeSyncSnapshot(snapshot) : snapshot),
+    });
+    const stop = startClientSettingsSync();
+    await ensureClientSettingsHydrated();
+    stop();
+
+    const expected = { ...local, wordWrap, ...canonical };
+    expect(getClientSettings()).toStrictEqual(expected);
+    if (wordWrap && !("threadDetailsItems" in canonical)) {
+      expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
+    } else {
+      expect(persistenceMocks.setClientSettings).toHaveBeenCalledExactlyOnceWith(expected);
+    }
+  });
+});
+
 describe("mergeEnvironmentSettings", () => {
+  it("keeps private merge choices out of shared defaults and preserves bulk resets", async () => {
+    persistenceMocks.getClientSettings.mockResolvedValue(retiredSettings);
+    await ensureClientSettingsHydrated();
+    const alpha = ProjectId.make("alpha");
+    const beta = ProjectId.make("beta");
+    const overrides = {
+      [alpha]: { pullRequestMergeMethod: "squash" },
+      [beta]: { pullRequestMergeMethod: null },
+    } as const;
+    const reset = { projectSettingsOverrides: { [alpha]: null, [beta]: null } };
+    const { serverPatch, clientPatch } = splitPatch({
+      ...retiredSettings,
+      ...reset,
+      compactIdleThreads: false,
+      idleCompaction: "onReturn",
+      threadDetailsItems: {},
+      voiceMicrophones: [],
+    });
+    expect(serverPatch).toStrictEqual({
+      ...reset,
+      compactIdleThreads: false,
+      idleCompaction: "onReturn",
+    });
+    expect(clientPatch).toStrictEqual({ threadDetailsItems: {}, voiceMicrophones: [] });
+
+    for (const pullRequestMergeMethod of ["merge", "rebase"] as const) {
+      const server = {
+        ...DEFAULT_SERVER_SETTINGS,
+        pullRequestMergeMethod,
+        projectSettingsOverrides: overrides,
+      };
+      const client = getClientSettings();
+      const merged = mergeEnvironmentSettings(server, client);
+      expect(merged.pullRequestMergeMethod).toBe(pullRequestMergeMethod);
+      expect(merged.projectSettingsOverrides).toEqual(overrides);
+      const inherited = mergeEnvironmentSettings(
+        applyServerSettingsPatch(server, serverPatch),
+        client,
+      );
+      expect(inherited.projectSettingsOverrides).toEqual({});
+      expect(inherited.pullRequestMergeMethod).toBe(pullRequestMergeMethod);
+    }
+    expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("exposes only the server's read-only star flag when adapters return retired keys", () => {
+    const client = { ...DEFAULT_CLIENT_SETTINGS, ...retiredSettings };
+    const server = { ...DEFAULT_SERVER_SETTINGS, effortDisplay: "bars" };
+    expect(mergeEnvironmentSettings(server, client)).toStrictEqual(
+      mergeEnvironmentSettings(DEFAULT_SERVER_SETTINGS, DEFAULT_CLIENT_SETTINGS),
+    );
+    const dismissed = mergeEnvironmentSettings(
+      { ...server, githubStarPromptDismissed: true },
+      DEFAULT_CLIENT_SETTINGS,
+    );
+    expect(dismissed.githubStarPromptDismissed).toBe(true);
+  });
+
   it("keeps server settlement settings when legacy client data contains retired keys", () => {
     const serverSettings = {
       ...DEFAULT_SERVER_SETTINGS,

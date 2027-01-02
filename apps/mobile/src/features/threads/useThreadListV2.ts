@@ -120,6 +120,7 @@ export function useThreadListV2(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  readonly collapsedThreadGroupKeys?: ReadonlySet<string>;
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
@@ -307,6 +308,9 @@ export function useThreadListV2(input: {
         queuedThreadKeys: input.queuedThreadKeys,
         moveAvailability,
         shelfPreferencesLoading: !input.shelfPreferencesLoaded,
+        ...(input.collapsedThreadGroupKeys === undefined
+          ? {}
+          : { collapsedThreadGroupKeys: input.collapsedThreadGroupKeys }),
         resolve: messages,
       }),
     [
@@ -320,6 +324,7 @@ export function useThreadListV2(input: {
       input.queuedThreadKeys,
       moveAvailability,
       input.shelfPreferencesLoaded,
+      input.collapsedThreadGroupKeys,
       messages,
     ],
   );

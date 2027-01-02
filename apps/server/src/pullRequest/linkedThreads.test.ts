@@ -40,20 +40,6 @@ it.effect(
           source: "manual",
           url: "http://forge.example:4000/acme/web/pulls/7",
         },
-        {
-          id: "azure",
-          host: "dev.azure.com",
-          repository: "org/project/_git/web",
-          number: 7,
-          source: "manual",
-        },
-        {
-          id: "other-org",
-          host: "dev.azure.com",
-          repository: "other/project/_git/web",
-          number: 7,
-          source: "manual",
-        },
         { id: "settled", host: "github.com", repository: "acme/web", number: 7, source: "manual" },
         {
           id: "auto-settled",
@@ -169,13 +155,6 @@ it.effect(
           number: 7,
         })).threads.map((thread) => thread.id),
       ).toEqual(["forgejo-other-port"]);
-      expect(
-        (yield* listLinkedPullRequestThreads({
-          host: "org.visualstudio.com",
-          repository: "project/_git/web",
-          number: 7,
-        })).threads.map((thread) => thread.id),
-      ).toEqual(["azure"]);
       const result = yield* listLinkedPullRequestThreads({
         host: "GitHub.Com",
         repository: "ACME/WEB",

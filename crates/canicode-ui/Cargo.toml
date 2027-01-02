@@ -1,0 +1,34 @@
+[package]
+name = "canicode-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+gpui = ["dep:gpui"]
+perf-probe = []
+
+[dependencies]
+arc-swap = "1.9"
+async-channel = "2.5"
+canicode-plan.workspace = true
+canicode-protocol.workspace = true
+futures-channel = "0.3"
+futures-util.workspace = true
+gpui = { version = "=0.3.0", default-features = false, optional = true }
+hashlink = "0.12"
+imbl = "7.1"
+indexmap = "2"
+markdown = "1"
+pelago = { git = "https://github.com/lazy-mutex/pelago", rev = "12676af43b6e9cd5046f5af0403a3666329eb001" }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-svg = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+serde.workspace = true
+serde_json.workspace = true
+syntect.workspace = true
+t3-client.workspace = true
+t3-terminal.workspace = true
+thiserror.workspace = true

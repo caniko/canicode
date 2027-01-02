@@ -98,6 +98,8 @@ it("excludes both mains, cherry-picks and sync adaptations before emitting order
       git(k, "cherry-pick", ours);
       git(k, "fetch", m, "main");
       git(k, "cherry-pick", m1);
+      git(k, "commit", "--amend", "-m", "Fix CVE-2026-1234");
+      const alert = git(k, "rev-parse", "HEAD");
       const k1 = change(k, "omp", "K change");
       git(k, "switch", "-c", "fix/unrelated");
       change(k, "noise", "Not watched");
@@ -169,6 +171,10 @@ it("excludes both mains, cherry-picks and sync adaptations before emitting order
         [m1, tagged, k1, pr, direct, octopus],
       );
       assert.deepEqual(units[0]!.also_seen_in, forks.slice(1));
+      assert.deepInclude(
+        scan.candidates.find((c) => c.kind === "signature" && c.sha === alert),
+        { repo: forks[1]!, severity: "P0" },
+      );
       assert.deepEqual(
         units[3]!.members.map((item) => item.sha),
         [a, b],
@@ -187,6 +193,7 @@ it("excludes both mains, cherry-picks and sync adaptations before emitting order
       );
       assert.deepEqual(rows(db, "SELECT kind FROM fast_lane_events ORDER BY kind"), [
         { kind: "security_advisory" },
+        { kind: "signature" },
         { kind: "signature" },
       ]);
       assert.deepEqual(rows(db, "SELECT base_tag,target_tag FROM waves"), [

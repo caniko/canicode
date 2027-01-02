@@ -1,0 +1,5479 @@
+{
+  "sources": {
+    "packages/contracts/src/settings.ts": "9a81095f0527fc9204257ad64429b698ba1882b626c9b2a113aef73d38425f78",
+    "packages/contracts/src/model.ts": "754f9f6611fadefcd72ccc1211102379a878026643092abca27e5f90fee00cf9",
+    "packages/shared/src/model.ts": "431f371f54ff4b6314b303fe3136b1049e073b8114c371857de06259615c8fc8",
+    "apps/web/src/modelSelection.ts": "0a290fc3e9dce145a417b53b1fa8af11132575d880c6fc29b0bacb169308d8ea",
+    "apps/web/src/modelOrdering.ts": "2131d1562b30a354bacc0011884932c498fc2205f745aa07b4407c17f032f0f0",
+    "apps/web/src/lib/chatThreadActions.ts": "0c51fac39df1d1f1da36d9164fdfc9b3055209934c3793a13ac316ff6fb51dbc"
+  },
+  "adapters": [
+    "Effect Array/Order/Result operations",
+    "Brand identity",
+    "Entry metadata and short name projection",
+    "Custom capability identity for fixtures without capabilities"
+  ],
+  "enabled": [
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "codex": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "codex",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "codex": {
+                "enabled": false
+              }
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "codex",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "codex": {
+                "enabled": true
+              }
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "codex",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "codex_custom": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "codex_custom",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "codex_custom": {
+                "enabled": true
+              }
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "codex_custom",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "claudeAgent": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "claudeAgent",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "cursor": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "cursor",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "cursor": {
+            "driver": "cursor",
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "cursor": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "cursor",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "cursor": {
+            "driver": "cursor",
+            "config": {
+              "enabled": true
+            }
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "cursor": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "cursor",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "cursor": {
+            "driver": "cursor",
+            "enabled": true,
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "cursor": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "cursor",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "cursor": {
+            "driver": "cursor",
+            "enabled": true,
+            "config": {
+              "enabled": false
+            }
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "cursor": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "cursor",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "cursor": {
+            "driver": "cursor",
+            "enabled": true,
+            "config": {
+              "enabled": true
+            }
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "cursor": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "cursor",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "opencode": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "opencode",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "opencode": {
+            "driver": "opencode",
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "opencode": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "opencode",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "antigravity": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "antigravity",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "antigravity": {
+            "driver": "antigravity",
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "antigravity": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "antigravity",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {},
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "acpRegistry": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "acpRegistry",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "acpRegistry": {
+            "driver": "acpRegistry",
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "acpRegistry": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "acpRegistry",
+      "expected": true
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "acpRegistry": {
+            "driver": "acpRegistry",
+            "enabled": false,
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "acpRegistry": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "acpRegistry",
+      "expected": false
+    },
+    {
+      "settings": {
+        "providerInstances": {
+          "acpRegistry": {
+            "driver": "acpRegistry",
+            "enabled": true,
+            "config": {}
+          }
+        },
+        "projectSettingsOverrides": {
+          "project": {
+            "providerInstances": {
+              "acpRegistry": {}
+            }
+          }
+        }
+      },
+      "project": "project",
+      "instance": "acpRegistry",
+      "expected": true
+    }
+  ],
+  "selections": [
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "named",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  }
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "second",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "custom"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "custom"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  }
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "named",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": [
+                  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "codex": {
+              "driver": "codex",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "codex": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "codex",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "second",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "custom"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": [
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  }
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "named",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "opencode": {
+              "driver": "opencode",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "opencode": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "opencode",
+            "driver": "opencode",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "opencode",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "opencode",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [
+                "gpt-5.4"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "second",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "antigravity": {
+              "driver": "antigravity",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "antigravity": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "antigravity",
+            "driver": "antigravity",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "antigravity",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "antigravity",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": [
+                  " custom ",
+                  {
+                    "slug": "named",
+                    "name": "My model"
+                  },
+                  "custom",
+                  "gpt-5.4"
+                ]
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "named",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "gpt-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "second",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": " 5.4 ",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "GPT-5.4",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "ALIAS",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "My model",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "unknown",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "antigravity-default",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "stale-custom",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    },
+    {
+      "config": {
+        "settings": {
+          "providerInstances": {
+            "cursor": {
+              "driver": "cursor",
+              "config": {
+                "customModels": []
+              }
+            }
+          },
+          "providerModelPreferences": {
+            "cursor": {
+              "hiddenModels": [
+                "gpt-5.4",
+                "second",
+                "unknown"
+              ],
+              "modelOrder": [
+                "second",
+                "gpt-5.4"
+              ]
+            }
+          }
+        },
+        "providers": [
+          {
+            "instanceId": "cursor",
+            "driver": "cursor",
+            "enabled": true,
+            "status": "ready",
+            "models": [
+              {
+                "slug": "gpt-5.4",
+                "name": "GPT-5.4",
+                "isDefault": true,
+                "aliases": [
+                  "alias"
+                ],
+                "isCustom": false
+              },
+              {
+                "slug": "second",
+                "name": "Second",
+                "isCustom": false
+              },
+              {
+                "slug": "stale-custom",
+                "name": "Stale",
+                "isCustom": true
+              }
+            ]
+          }
+        ]
+      },
+      "selection": {
+        "instanceId": "cursor",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      },
+      "expected": {
+        "instanceId": "cursor",
+        "model": "",
+        "options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ]
+      }
+    }
+  ],
+  "overrides": [
+    {
+      "input": {
+        "projectDefaultSelection": null,
+        "carrySelection": null,
+        "carrySourceDraftId": null,
+        "destinationDraftId": "same"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "projectDefaultSelection": null,
+        "carrySelection": null,
+        "carrySourceDraftId": "same",
+        "destinationDraftId": "same"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "projectDefaultSelection": null,
+        "carrySelection": null,
+        "carrySourceDraftId": "other",
+        "destinationDraftId": "same"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "projectDefaultSelection": null,
+        "carrySelection": {
+          "instanceId": "codex",
+          "model": "carry"
+        },
+        "carrySourceDraftId": null,
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "carry"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": null,
+        "carrySelection": {
+          "instanceId": "codex",
+          "model": "carry"
+        },
+        "carrySourceDraftId": "same",
+        "destinationDraftId": "same"
+      },
+      "expected": null
+    },
+    {
+      "input": {
+        "projectDefaultSelection": null,
+        "carrySelection": {
+          "instanceId": "codex",
+          "model": "carry"
+        },
+        "carrySourceDraftId": "other",
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "carry"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": {
+          "instanceId": "codex",
+          "model": "project"
+        },
+        "carrySelection": null,
+        "carrySourceDraftId": null,
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "project"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": {
+          "instanceId": "codex",
+          "model": "project"
+        },
+        "carrySelection": null,
+        "carrySourceDraftId": "same",
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "project"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": {
+          "instanceId": "codex",
+          "model": "project"
+        },
+        "carrySelection": null,
+        "carrySourceDraftId": "other",
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "project"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": {
+          "instanceId": "codex",
+          "model": "project"
+        },
+        "carrySelection": {
+          "instanceId": "codex",
+          "model": "carry"
+        },
+        "carrySourceDraftId": null,
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "project"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": {
+          "instanceId": "codex",
+          "model": "project"
+        },
+        "carrySelection": {
+          "instanceId": "codex",
+          "model": "carry"
+        },
+        "carrySourceDraftId": "same",
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "project"
+      }
+    },
+    {
+      "input": {
+        "projectDefaultSelection": {
+          "instanceId": "codex",
+          "model": "project"
+        },
+        "carrySelection": {
+          "instanceId": "codex",
+          "model": "carry"
+        },
+        "carrySourceDraftId": "other",
+        "destinationDraftId": "same"
+      },
+      "expected": {
+        "instanceId": "codex",
+        "model": "project"
+      }
+    }
+  ]
+}

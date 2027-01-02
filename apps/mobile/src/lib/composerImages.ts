@@ -132,7 +132,7 @@ export type FileBackedComposerAttachment = DraftComposerAttachment & { readonly 
 export function isFileBackedComposerAttachment(
   attachment: DraftComposerAttachment,
 ): attachment is FileBackedComposerAttachment {
-  return attachment.fileUri !== undefined;
+  return attachment.fileUri !== undefined && attachment.fileUri.length > 0;
 }
 
 /** Legacy inline images have only a local draft id, so a remote asset lookup cannot load them. */

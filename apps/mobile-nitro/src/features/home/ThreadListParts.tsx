@@ -4,6 +4,7 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
+import { ContextMenu } from "../../ui/ContextMenu.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -52,6 +53,67 @@ export function ShelfHeader(props: {
         color={snoozed ? theme.iconMuted : theme.muted}
       />
     </Pressable>
+  );
+}
+
+export function ThreadGroupHeader(props: {
+  readonly title: string | null;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly onRename: () => void;
+  readonly onUngroup: () => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const label = props.title ?? m(msg({ context: "default thread group name" })`Thread group`);
+  return (
+    <ContextMenu
+      items={[
+        {
+          id: "rename",
+          title: m(msg("Rename group")),
+          systemImage: "square.and.pencil",
+        },
+        {
+          id: "ungroup",
+          title: m(msg("Ungroup")),
+          systemImage: "xmark",
+        },
+      ]}
+      onSelect={(id) => {
+        if (id === "rename") props.onRename();
+        else if (id === "ungroup") props.onUngroup();
+      }}
+    >
+      <Pressable
+        onPress={props.onToggle}
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          marginTop: 8,
+          marginBottom: 2,
+          paddingLeft: 20,
+          paddingRight: 20,
+          paddingTop: 6,
+          paddingBottom: 6,
+        }}
+      >
+        <Icon
+          name={props.expanded ? "chevron.down" : "chevron.right"}
+          size={10}
+          color={theme.muted}
+        />
+        <Icon name="folder" size={14} color={theme.muted} />
+        <Text fontSize={13} fontWeight="semibold" color={theme.secondary} layout={{ flex: 1 }}>
+          {label}
+        </Text>
+        <Text fontSize={12} color={theme.muted}>
+          {String(props.count)}
+        </Text>
+      </Pressable>
+    </ContextMenu>
   );
 }
 

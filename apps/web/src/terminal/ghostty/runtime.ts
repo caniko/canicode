@@ -1,5 +1,5 @@
 import ghosttyWasmUrl from "./vendor/ghostty-vt.wasm?url";
-import ghosttyWritePtyWasmUrl from "./vendor/ghostty-write-pty.wasm?url&no-inline";
+import ghosttyWritePtyWasmUrl from "../../../../../crates/t3-terminal/assets/ghostty-write-pty.wasm?url&no-inline";
 
 type WasmFunction = (...args: Array<number | bigint>) => number;
 

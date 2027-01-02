@@ -85,6 +85,7 @@
   "9549028c19657d3b": "Workflow",
   "f080d6e3b4b5fd44": ["Remova anexos até restarem no máximo ", ["max"], "."],
   "35325225704f953e": "Tente novamente ou remova o anexo com falha",
+  "d4abb271b3db1c3c": "Este anexo não está mais disponível. Anexe o arquivo novamente.",
   "3b7e9f240a52a34f": "Este servidor não aceita envio de imagens.",
   "e2255e49d1938b75": "Este servidor não aceita anexos de arquivo.",
   "a8f24103897e078c": ["Você pode anexar até ", ["max"], " arquivos por mensagem."],
@@ -365,6 +366,7 @@
     ["code"],
     ". Aprove só se esse código corresponder."
   ],
+  "f2948bbb0221fafa": "Falha ao enviar a decisão de redefinição.",
   "e7a37653f2b87ef6": "Não foi possível desligar o dispositivo",
   "dcf0f00c5d2ac4a2": "Dispositivos",
   "18457433acb0b0d5": ["Tentar ", ["host"], " novamente"],
@@ -634,6 +636,7 @@
   "f2c2d92538d121a6": "Falhou",
   "886e14ffa9ebceea": "Envia ao reconectar",
   "a71dbfe78544267d": ["Excluir ", ["title"]],
+  "acceb71163899fef": "Rascunho",
   "f633934087f0e639": "Fixadas",
   "ea787f86d6102a07": "Ativas",
   "0cf13c0cce4c25bc": "Adiadas",
@@ -655,6 +658,9 @@
   "1f2a2df3d9d79339": [["section"], " (", ["count"], ")"],
   "d5b0e09ba936e07b": "Trabalhando",
   "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "acd51d0844fecee2": "Thread group",
+  "e383e5fef833243b": "Rename group",
+  "f871bbe3acab5bf4": "Ungroup",
   "9b51a3499fc09585": "Personalizado…",
   "eaea9892f463184a": "Aprovação",
   "6e1d559a3856612e": "Resposta",
@@ -693,6 +699,11 @@
   "a63790d180d14271": "Gerar título novamente",
   "9d28d58651b90271": "Marcar como não lida",
   "be9c6f9e4e9bd781": "Transformar em projeto",
+  "3f6d72fd4277b411": "Add to group",
+  "c2cb29128044e0d2": "New group",
+  "b5897d4d49763bea": "Group",
+  "b4454efeda35347d": ["Move to ", ["group"]],
+  "78b96e6088c4cb45": "Remove from group",
   "b4ed06cfd051c3f4": "Despertar thread",
   "3bcac46e6636e88c": [
     [
@@ -765,6 +776,14 @@
   "97be0bc26acbaf9b": "Não foi possível mover a thread",
   "81e765a9d8205e0d": "O servidor deste ambiente não suporta reordenar estas threads. Atualize o servidor para organizá-las.",
   "a43197fc01c3931b": "Não foi possível mover a thread.",
+  "044159f6b86c3e88": "Could not group threads",
+  "a61f02c6b3981b3d": "The threads could not be grouped.",
+  "f7c294d33e9e2b4a": "Could not rename group",
+  "9467b0a59471c523": "The thread group could not be renamed.",
+  "64e901b82e237cdb": "Could not remove thread from group",
+  "55415b724a662a76": "The thread could not be removed from its group.",
+  "b2e5dad7f313b68e": "Could not ungroup threads",
+  "f83a0cf6346dba4b": "The thread group could not be ungrouped.",
   "2c48d0c6ee3cc9ec": "agora",
   "be0b1613de92e6ea": [["count"], "min"],
   "2623428ac6566efa": [["count"], "h"],
@@ -4088,7 +4107,6 @@
   "7fc8f79fcdf6155a": ["↻ +", ["percent"], "% agora"],
   "1072a927e7f1d2be": ["↻ +", ["percent"], "% Renova em instantes"],
   "1375fbce39327151": ["↻ +", ["percent"], "% em ", ["duration"]],
-  "acceb71163899fef": "Rascunho",
   "3c3a60f7ed588826": "Não foi possível ler esta gravação. Tente gravar novamente.",
   "392ddd7038b5cc2b": "Preparando",
   "357e12a1c75e47a0": ["Gravando ", ["time"]],
@@ -7454,8 +7472,6 @@
   "33a1468c910c1c59": "Tempo esgotado ao obter o token de sessão do T3 Connect.",
   "8d8c6560ae7c6983": "O token de sessão do T3 Connect não está disponível.",
   "5dcd1920bf4390e5": "Entre no T3 Connect antes de cancelar o registro de um ambiente.",
-  "90eecee7de5a621f": "Entre no T3 Connect antes de vincular o T3 Chat.",
-  "165d0f587b040a74": "Entre no T3 Connect antes de desvincular o T3 Chat.",
   "4ab74e5b04bcbbdb": "Entre no T3 Connect antes de carregar os dados do relay.",
   "f50c2c167df8c59e": "Não foi possível carregar os dados do T3 Connect.",
   "3d04fa76db44a4c8": ["Esta conexão exige ", ["scope"], "."],
@@ -7746,29 +7762,6 @@
     ]
   ],
   "12ebc88b678d7a97": "Ainda não é possível navegar pelas issues deste host.",
-  "bee6095ec0820dd2": "Não conectado. Adicione sua chave de API pessoal para listar as issues.",
-  "6c9e9697e0097edd": "Não conectado. Adicione seu token de API para listar as issues.",
-  "15054a99a0bf2e22": "A credencial salva foi recusada.",
-  "d1b3f4aa69283c36": [
-    "Conectado como ",
-    ["account"],
-    " · nenhum projeto vinculado ainda. Vincule um a uma equipe do Linear para listar as issues dele."
-  ],
-  "020ad88a80ac8aa5": [
-    "Conectado como ",
-    ["account"],
-    " · nenhum projeto vinculado ainda. Vincule um a um projeto do Jira para listar as issues dele."
-  ],
-  "38eeb45ad3f80152": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Conectado como ", ["account"], " · ", ["count"], " projeto vinculado"],
-        "other": ["Conectado como ", ["account"], " · ", ["count"], " projetos vinculados"]
-      }
-    ]
-  ],
   "a338ec1b5745c745": [["count"], "s"],
   "416268289fa2ef0f": [["count"], "min"],
   "87bf9917a9349f91": [["hours"], " h ", ["minutes"], " min"],
@@ -10488,7 +10481,6 @@
   "e04eefc825d3fb91": ["'", ["name"], "' excede o limite de 10 MB por anexo."],
   "0040c138248ec6f9": "Não foi possível ler uma imagem colada.",
   "7e412765fa4a470d": "Uma imagem colada excede o limite de 10 MB por anexo.",
-  "d4abb271b3db1c3c": "Este anexo não está mais disponível. Anexe o arquivo novamente.",
   "e86433b0366d0b28": "Detalhes",
   "d7bdf02787f3c1b2": ["A política da sua organização não permite o provedor ", ["label"], "."],
   "d97bd583d69dc5a9": [

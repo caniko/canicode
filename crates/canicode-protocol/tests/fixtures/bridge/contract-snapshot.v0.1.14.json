@@ -1,0 +1,2788 @@
+{
+  "baselineCommit": "c0eed7328db2609e5a535be704e90638aef1c111",
+  "tag": "v0.1.14",
+  "effectVersion": {
+    "catalog": "4.2.0",
+    "override": "4.2.0"
+  },
+  "protocol": {
+    "ORCHESTRATION_PROTOCOL_VERSION": 2,
+    "ORCHESTRATION_PROTOCOL_VERSION_TEXT": "\"2\"",
+    "ORCHESTRATION_PROTOCOL_QUERY_PARAM": "\"orchestrationProtocol\"",
+    "ORCHESTRATION_PROTOCOL_HEADER": "\"x-t3-orchestration-protocol\""
+  },
+  "constants": {
+    "TERMINAL_BRACKETED_PASTE_START": "\"\\u001b[200~\"",
+    "TERMINAL_BRACKETED_PASTE_END": "\"\\u001b[201~\"",
+    "TERMINAL_WRITE_MAX_LENGTH": 65536
+  },
+  "methods": {
+    "WsServerGetConfigRpc": {
+      "method": "server.getConfig",
+      "stream": false,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": {
+              "fields": {}
+            }
+          },
+          "success": {
+            "presence": "required",
+            "schema": "ServerConfig"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "KeybindingsConfigError",
+                "ServerSettingsError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsSubscribeServerConfigRpc": {
+      "method": "subscribeServerConfig",
+      "stream": true,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": {
+              "fields": {
+                "omitKeybindings": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "environmentThemes": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "usageLimitSources": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "hostPressure": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "usageLimitsCommand": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "workspaceSnapshotsOnDemand": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "providerCatalogsOnDemand": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "providerCatalogDigests": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "providerStatusDeltas": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                },
+                "modelCapabilityProfiles": {
+                  "presence": "optional",
+                  "schema": "Schema.Boolean"
+                }
+              }
+            }
+          },
+          "success": {
+            "presence": "required",
+            "schema": "ServerConfigStreamEvent"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "KeybindingsConfigError",
+                "ServerSettingsError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsSubscribeTerminalMetadataRpc": {
+      "method": "subscribeTerminalMetadata",
+      "stream": true,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": {
+              "fields": {}
+            }
+          },
+          "success": {
+            "presence": "required",
+            "schema": "TerminalMetadataStreamEvent"
+          },
+          "error": {
+            "presence": "required",
+            "schema": "EnvironmentAuthorizationError"
+          }
+        }
+      }
+    },
+    "WsTerminalOpenRpc": {
+      "method": "terminal.open",
+      "stream": false,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalOpenInput"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "TerminalSessionSnapshot"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsTerminalAttachRpc": {
+      "method": "terminal.attach",
+      "stream": true,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalAttachInput"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "TerminalAttachStreamEvent"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsTerminalObserveRpc": {
+      "method": "terminal.observe",
+      "stream": true,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalObserveInput"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "TerminalAttachStreamEvent"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsTerminalWriteRpc": {
+      "method": "terminal.write",
+      "stream": false,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalWriteInput"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsTerminalResizeRpc": {
+      "method": "terminal.resize",
+      "stream": false,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalResizeInput"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsTerminalClearRpc": {
+      "method": "terminal.clear",
+      "stream": false,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalClearInput"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "WsTerminalCloseRpc": {
+      "method": "terminal.close",
+      "stream": false,
+      "wiring": {
+        "fields": {
+          "payload": {
+            "presence": "required",
+            "schema": "TerminalCloseInput"
+          },
+          "error": {
+            "presence": "required",
+            "schema": {
+              "Union": [
+                "TerminalError",
+                "EnvironmentAuthorizationError"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "endpoints": {
+    "pair": "/pair",
+    "pairingFragment": "#token",
+    "descriptor": {
+      "method": "GET",
+      "path": "/.well-known/t3/environment",
+      "wiring": {
+        "fields": {
+          "success": {
+            "presence": "required",
+            "schema": "ExecutionEnvironmentDescriptor"
+          }
+        }
+      }
+    },
+    "websocket": "/ws",
+    "websocketFraming": "json",
+    "websocketTicketFor": {
+      "method": "POST",
+      "path": "/api/auth/websocket-ticket/:use",
+      "wiring": {
+        "fields": {
+          "headers": {
+            "presence": "required",
+            "schema": "OptionalBearerHeaders"
+          },
+          "params": {
+            "presence": "required",
+            "schema": "AuthWebSocketTicketParams"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "AuthWebSocketTicketResult"
+          },
+          "error": {
+            "presence": "required",
+            "schema": "[EnvironmentInternalError]"
+          }
+        }
+      }
+    },
+    "pairingCredential": {
+      "method": "POST",
+      "path": "/api/auth/pairing-token",
+      "wiring": {
+        "fields": {
+          "headers": {
+            "presence": "required",
+            "schema": "OptionalBearerHeaders"
+          },
+          "payload": {
+            "presence": "required",
+            "schema": "AuthCreatePairingCredentialInput"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "AuthPairingCredentialResult"
+          },
+          "error": {
+            "presence": "required",
+            "schema": "EnvironmentPairingCredentialErrors"
+          }
+        }
+      }
+    },
+    "token": {
+      "method": "POST",
+      "path": "/oauth/token",
+      "wiring": {
+        "fields": {
+          "headers": {
+            "presence": "required",
+            "schema": "OptionalDpopProofHeaders"
+          },
+          "payload": {
+            "presence": "required",
+            "schema": "AuthTokenExchangeRequest"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "AuthAccessTokenResult"
+          },
+          "error": {
+            "presence": "required",
+            "schema": "EnvironmentTokenExchangeErrors"
+          }
+        }
+      }
+    },
+    "relayDpopToken": {
+      "method": "POST",
+      "path": "/v1/client/dpop-token",
+      "wiring": {
+        "fields": {
+          "headers": {
+            "presence": "required",
+            "schema": "RelayDpopProofRequestHeaders"
+          },
+          "payload": {
+            "presence": "required",
+            "schema": "RelayDpopAccessTokenRequest"
+          },
+          "success": {
+            "presence": "required",
+            "schema": "RelayDpopAccessTokenResponse"
+          },
+          "error": {
+            "presence": "required",
+            "schema": "RelayAuthAndInternalErrors"
+          }
+        }
+      }
+    }
+  },
+  "schemas": {
+    "ServerSettings": {
+      "fields": {
+        "favorites": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ModelFavorites)"
+        },
+        "providerModelPreferences": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ProviderModelPreferences)"
+        },
+        "worktreeCleanup": {
+          "presence": "decodingDefault",
+          "schema": "WorktreeCleanup"
+        },
+        "storageCleanup": {
+          "presence": "decodingDefault",
+          "schema": "StorageCleanupSettings"
+        },
+        "worktreesDirectory": {
+          "presence": "decodingDefault",
+          "schema": "TrimmedString"
+        },
+        "fastWorktreeCheckout": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "previousWorktreesDirectories": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Array(TrimmedString)"
+        },
+        "responseStreamingMode": {
+          "presence": "decodingDefault",
+          "schema": "ResponseStreamingMode"
+        },
+        "agentFeedback": {
+          "presence": "decodingDefault",
+          "schema": {
+            "fields": {
+              "mode": {
+                "presence": "decodingDefault",
+                "schema": "AgentFeedbackMode"
+              }
+            }
+          }
+        },
+        "enableProviderUpdateChecks": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "continueThreadsAfterServerUpdate": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "keepAwakeWhileAgentsWork": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "requireConnectDeviceApproval": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "enableAgentBrowserAccess": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "enablePreviewTunnel": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "cloudSpeechCredentials": {
+          "presence": "decodingDefault",
+          "schema": "CloudSpeechCredentials"
+        },
+        "speechModelId": {
+          "presence": "decodingDefault",
+          "schema": "Schema.String"
+        },
+        "speechAcceleration": {
+          "presence": "decodingDefault",
+          "schema": "SpeechAcceleration"
+        },
+        "speechModelUnloadTimeout": {
+          "presence": "decodingDefault",
+          "schema": "SpeechModelUnloadTimeout"
+        },
+        "speechProjectCustomWords": {
+          "presence": "decodingDefault",
+          "schema": "SpeechCustomWords"
+        },
+        "speechPostProcessingModelSelection": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ModelSelection)"
+        },
+        "projectAgentBrowserAccessOverrides": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(ProjectId,Schema.Boolean)"
+        },
+        "defaultAutoPull": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "defaultProjectScripts": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Array(ProjectScript)"
+        },
+        "projectScriptOverrides": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(ProjectId,Schema.NullOr(Schema.Array(ProjectScript)))"
+        },
+        "projectAutoPullOverrides": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(ProjectId,Schema.Boolean)"
+        },
+        "defaultModelSelection": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ModelSelection)"
+        },
+        "fallbackModelSelection": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ModelSelection)"
+        },
+        "defaultRuntimeMode": {
+          "presence": "decodingDefault",
+          "schema": "RuntimeMode"
+        },
+        "projectSettingsOverrides": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(ProjectId,keepUnknownOverrideKeys(ProjectSettingsOverrides))"
+        },
+        "projectSettingsFolded": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "providerDisplayNamesMigrated": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "enableAgentDeviceAccess": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "enableDeviceSupport": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "deviceOnboardingCompleted": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "githubStarPromptDismissed": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "deviceHosts": {
+          "presence": "decodingDefault",
+          "schema": "SshDeviceHostConfigs"
+        },
+        "easDeviceHosts": {
+          "presence": "decodingDefault",
+          "schema": "EasDeviceHostConfigs"
+        },
+        "simlockDeviceHosts": {
+          "presence": "decodingDefault",
+          "schema": "SimlockDeviceHostConfigs"
+        },
+        "simlockDeviceHostsEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "sidebarAutoSettleAfterDays": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(SidebarAutoSettleAfterDays)"
+        },
+        "compactIdleThreads": {
+          "presence": "decodingDefault",
+          "schema": "LegacyCompactIdleThreads"
+        },
+        "idleCompaction": {
+          "presence": "optionalKey",
+          "schema": "IdleCompactionMode"
+        },
+        "snoozeLimitedThreads": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "autoResumeLimitedThreads": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "snoozePresets": {
+          "presence": "decodingDefault",
+          "schema": "SnoozePresetSettings"
+        },
+        "hiddenThreadTags": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Array(Schema.Unknown).pipe(Schema.decodeTo(Schema.Array(Schema.String),SchemaTransformation.transform<ReadonlyArray<string>,ReadonlyArray<unknown>>({decode:(values)=>values.filter((value)=>typeof value===\"string\"),encode:(values)=>values})))"
+        },
+        "hideTaggedThreads": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "guestSharingEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "linkedEnvironmentsEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "workflowsEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "workflowSkippedRunsKept": {
+          "presence": "decodingDefault",
+          "schema": "WorkflowSkippedRunsKept"
+        },
+        "promptSuggestionsEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "mcpGatewayEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "sidebarAutoSettleKeepPullRequests": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "sidebarAutoSettleOnMerge": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "backgroundActivity": {
+          "presence": "required",
+          "schema": "BackgroundActivitySettings"
+        },
+        "automaticGitFetchInterval": {
+          "presence": "decodingDefault",
+          "schema": "Schema.DurationFromMillis"
+        },
+        "providerHealthRefreshInterval": {
+          "presence": "decodingDefault",
+          "schema": "Schema.DurationFromMillis"
+        },
+        "backgroundActivityProfile": {
+          "presence": "decodingDefault",
+          "schema": "BackgroundActivityProfile"
+        },
+        "defaultTheme": {
+          "presence": "decodingDefault",
+          "schema": "DefaultThemePreference"
+        },
+        "defaultThemeSetAt": {
+          "presence": "decodingDefault",
+          "schema": "Schema.String.check(Schema.isMaxLength(64))"
+        },
+        "defaultAppearance": {
+          "presence": "decodingDefault",
+          "schema": "DefaultAppearancePreference"
+        },
+        "defaultAppearanceSetAt": {
+          "presence": "decodingDefault",
+          "schema": "Schema.String.check(Schema.isMaxLength(64))"
+        },
+        "environmentIcon": {
+          "presence": "decodingDefault",
+          "schema": "ForwardCompatibleNullable(EnvironmentMachineKind)"
+        },
+        "defaultThreadEnvMode": {
+          "presence": "required",
+          "schema": "OmittedWhenNull(ThreadEnvMode)"
+        },
+        "newWorktreesStartFromOrigin": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "worktreeSubmodules": {
+          "presence": "decodingDefault",
+          "schema": "ForwardCompatibleNullable(WorktreeSubmodules)"
+        },
+        "addProjectBaseDirectory": {
+          "presence": "decodingDefault",
+          "schema": "TrimmedString"
+        },
+        "ghqCloneLayout": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "textGenerationModelSelection": {
+          "presence": "decodingDefault",
+          "schema": "ModelSelection"
+        },
+        "threadTitleInstructions": {
+          "presence": "decodingDefault",
+          "schema": "TrimmedString"
+        },
+        "branchNamingMode": {
+          "presence": "decodingDefault",
+          "schema": "BranchNamingMode"
+        },
+        "branchNamePrefix": {
+          "presence": "decodingDefault",
+          "schema": "TrimmedString"
+        },
+        "branchNameInstructions": {
+          "presence": "decodingDefault",
+          "schema": "TrimmedString"
+        },
+        "removeAgentCreditsOnMerge": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "sourceControlWritingStyle": {
+          "presence": "decodingDefault",
+          "schema": "SourceControlWritingStyleSetting"
+        },
+        "sourceControlWriterModelSelection": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ModelSelection)"
+        },
+        "reviewGuidesEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "reviewGuideModelSelection": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(ModelSelection)"
+        },
+        "reviewGuideInstructions": {
+          "presence": "decodingDefault",
+          "schema": "TrimmedString"
+        },
+        "pullRequestMergeMethod": {
+          "presence": "decodingDefault",
+          "schema": "Schema.NullOr(PullRequestMergeMethod)"
+        },
+        "providerInstances": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(ProviderInstanceId,ProviderInstanceConfig)"
+        },
+        "observability": {
+          "presence": "decodingDefault",
+          "schema": "ObservabilitySettings"
+        },
+        "sourceControlHosts": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(Schema.String,SourceControlHostSettings)"
+        },
+        "offeredSourceControlProviders": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(Schema.String,Schema.Boolean)"
+        },
+        "usageLimitSources": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(UsageLimitSourceId,UsageLimitSourceConfig)"
+        },
+        "textGenerators": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(ProviderInstanceId,TextGeneratorConfig)"
+        },
+        "secretProviders": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(SecretProviderId,SecretProviderConfig)"
+        },
+        "usageHistoryRetentionDays": {
+          "presence": "decodingDefault",
+          "schema": "UsageHistoryRetentionDays"
+        },
+        "usagePriceOverrides": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(TrimmedNonEmptyString,UsageModelPriceOverride)"
+        },
+        "usageModelAliases": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Record(TrimmedNonEmptyString,TrimmedNonEmptyString)"
+        },
+        "usageModelFilter": {
+          "presence": "required",
+          "schema": "ForwardCompatibleOptional(UsageModelFilter)"
+        },
+        "mcpServers": {
+          "presence": "decodingDefault",
+          "schema": "McpServers"
+        },
+        "disabledSkills": {
+          "presence": "decodingDefault",
+          "schema": "DisabledSkills"
+        }
+      }
+    },
+    "ServerConfig": {
+      "fields": {
+        "environment": {
+          "presence": "required",
+          "schema": "ExecutionEnvironmentDescriptor"
+        },
+        "auth": {
+          "presence": "required",
+          "schema": "ServerAuthDescriptor"
+        },
+        "cwd": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "hostname": {
+          "presence": "optionalKey",
+          "schema": "Schema.String"
+        },
+        "keybindingsConfigPath": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "keybindings": {
+          "presence": "required",
+          "schema": "ResolvedKeybindingsConfig"
+        },
+        "issues": {
+          "presence": "required",
+          "schema": "ServerConfigIssues"
+        },
+        "providers": {
+          "presence": "required",
+          "schema": "ServerProviders"
+        },
+        "availableEditors": {
+          "presence": "required",
+          "schema": "ForwardCompatibleArray(EditorId)"
+        },
+        "remoteOpenTargets": {
+          "presence": "optionalKey",
+          "schema": "ForwardCompatibleArray(RemoteOpenTarget)"
+        },
+        "directEndpoints": {
+          "presence": "optionalKey",
+          "schema": "ForwardCompatibleArray(ServerDirectEndpoint)"
+        },
+        "observability": {
+          "presence": "required",
+          "schema": "ServerObservability"
+        },
+        "settings": {
+          "presence": "required",
+          "schema": "ServerSettings"
+        },
+        "managedPolicy": {
+          "presence": "optionalKey",
+          "schema": "ManagedPolicySummary"
+        },
+        "shellResumeCompletionMarker": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "shellThreadFamilies": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadLinkMetadata": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "shellOlderSettled": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "shellRevealInFileManager": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "shellRevealInFileManagerKind": {
+          "presence": "optionalKey",
+          "schema": "FileManagerRevealKind"
+        },
+        "threadResumeCompletionMarker": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadSnapshotPagination": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadFind": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadFindProgressive": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "featureFlags": {
+          "presence": "optionalKey",
+          "schema": "ServerFeatureFlags"
+        },
+        "secretProviderSettings": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "secretReferences": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "secretRequestReferences": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "scratchWorkspaceRoot": {
+          "presence": "optionalKey",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "newProjectsRoot": {
+          "presence": "optionalKey",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "lastEventLoopStall": {
+          "presence": "optionalKey",
+          "schema": "ServerEventLoopStall"
+        },
+        "serverTime": {
+          "presence": "optionalKey",
+          "schema": "IsoDateTime"
+        },
+        "environmentThemes": {
+          "presence": "optional",
+          "schema": "Schema.Array(EnvironmentTheme)"
+        },
+        "usageLimitSources": {
+          "presence": "optional",
+          "schema": "UsageLimitSourceSnapshots"
+        },
+        "hostPressure": {
+          "presence": "optional",
+          "schema": "HostPressure"
+        }
+      }
+    },
+    "ServerObservability": {
+      "fields": {
+        "logsDirectoryPath": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "localTracingEnabled": {
+          "presence": "required",
+          "schema": "Schema.Boolean"
+        },
+        "otlpTracesUrl": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "otlpTracesSource": {
+          "presence": "optional",
+          "schema": "OtlpEndpointSource"
+        },
+        "otlpTracesVariable": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "otlpTracesEnabled": {
+          "presence": "required",
+          "schema": "Schema.Boolean"
+        },
+        "otlpMetricsUrl": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "otlpMetricsSource": {
+          "presence": "optional",
+          "schema": "OtlpEndpointSource"
+        },
+        "otlpMetricsVariable": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "otlpMetricsEnabled": {
+          "presence": "required",
+          "schema": "Schema.Boolean"
+        },
+        "otlpLogsUrl": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "otlpLogsSource": {
+          "presence": "optional",
+          "schema": "OtlpEndpointSource"
+        },
+        "otlpLogsVariable": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "otlpLogsEnabled": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "relayTracingAllowed": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        }
+      }
+    },
+    "OtlpEndpointSource": {
+      "Literals": [
+        "\"environment\"",
+        "\"bootstrap\"",
+        "\"settings\""
+      ]
+    },
+    "CompactServerConfig": "ServerConfig.mapFields((fields)=>({...fields,modelCapabilityProfiles:Schema.optionalKey(ModelCapabilityProfiles)}))",
+    "ServerConfigStreamEvent": {
+      "Union": [
+        "ServerConfigStreamSnapshotEvent",
+        "ServerConfigStreamCompactSnapshotEvent",
+        "ServerConfigStreamKeybindingsUpdatedEvent",
+        "ServerConfigStreamProviderStatusesEvent",
+        "ServerConfigStreamProviderStatusDeltasEvent",
+        "ServerConfigStreamSettingsUpdatedEvent",
+        "ServerConfigStreamEnvironmentThemesUpdatedEvent",
+        "ServerConfigStreamUsageLimitSourcesUpdatedEvent",
+        "ServerConfigStreamHostPressureUpdatedEvent"
+      ]
+    },
+    "ServerConfigStreamSnapshotEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"snapshot\")"
+        },
+        "config": {
+          "presence": "required",
+          "schema": "ServerConfig"
+        }
+      }
+    },
+    "ServerConfigStreamCompactSnapshotEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"compactSnapshot\")"
+        },
+        "config": {
+          "presence": "required",
+          "schema": "CompactServerConfig"
+        }
+      }
+    },
+    "ServerConfigStreamKeybindingsUpdatedEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"keybindingsUpdated\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "ServerConfigKeybindingsUpdatedPayload"
+        }
+      }
+    },
+    "ServerConfigStreamProviderStatusesEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"providerStatuses\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "ServerConfigProviderStatusesPayload"
+        }
+      }
+    },
+    "ServerConfigStreamProviderStatusDeltasEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"providerStatusDeltas\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "ServerConfigProviderStatusDeltasPayload"
+        }
+      }
+    },
+    "ServerConfigStreamSettingsUpdatedEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"settingsUpdated\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "ServerConfigSettingsUpdatedPayload"
+        }
+      }
+    },
+    "ServerConfigStreamEnvironmentThemesUpdatedEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"environmentThemesUpdated\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "ServerConfigEnvironmentThemesUpdatedPayload"
+        }
+      }
+    },
+    "ServerConfigStreamUsageLimitSourcesUpdatedEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"usageLimitSourcesUpdated\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "ServerConfigUsageLimitSourcesUpdatedPayload"
+        }
+      }
+    },
+    "ServerConfigStreamHostPressureUpdatedEvent": {
+      "fields": {
+        "version": {
+          "presence": "required",
+          "schema": "Schema.Literal(1)"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"hostPressureUpdated\")"
+        },
+        "payload": {
+          "presence": "required",
+          "schema": "HostPressure"
+        }
+      }
+    },
+    "ServerConfigKeybindingsUpdatedPayload": {
+      "fields": {
+        "keybindings": {
+          "presence": "required",
+          "schema": "ResolvedKeybindingsConfig"
+        },
+        "issues": {
+          "presence": "required",
+          "schema": "ServerConfigIssues"
+        }
+      }
+    },
+    "ServerConfigProviderStatusesPayload": {
+      "fields": {
+        "providers": {
+          "presence": "required",
+          "schema": "ServerProviders"
+        },
+        "modelCapabilityProfiles": {
+          "presence": "optionalKey",
+          "schema": "ModelCapabilityProfiles"
+        }
+      }
+    },
+    "ServerConfigProviderStatusDeltasPayload": {
+      "fields": {
+        "providers": {
+          "presence": "required",
+          "schema": "ForwardCompatibleArray(ServerProviderDelta)"
+        },
+        "modelCapabilityProfiles": {
+          "presence": "optionalKey",
+          "schema": "ModelCapabilityProfiles"
+        }
+      }
+    },
+    "ServerConfigSettingsUpdatedPayload": {
+      "fields": {
+        "settings": {
+          "presence": "required",
+          "schema": "ServerSettings"
+        }
+      }
+    },
+    "ServerConfigEnvironmentThemesUpdatedPayload": {
+      "fields": {
+        "themes": {
+          "presence": "required",
+          "schema": "Schema.Array(EnvironmentTheme)"
+        }
+      }
+    },
+    "ServerConfigUsageLimitSourcesUpdatedPayload": {
+      "fields": {
+        "sources": {
+          "presence": "required",
+          "schema": "UsageLimitSourceSnapshots"
+        }
+      }
+    },
+    "HostPressure": {
+      "fields": {
+        "memory": {
+          "presence": "required",
+          "schema": "HostPressureLevel"
+        },
+        "cpu": {
+          "presence": "required",
+          "schema": "HostPressureLevel"
+        },
+        "io": {
+          "presence": "required",
+          "schema": "HostPressureLevel"
+        },
+        "disk": {
+          "presence": "required",
+          "schema": "HostPressureLevel"
+        },
+        "diskFreeBytes": {
+          "presence": "required",
+          "schema": "Schema.NullOr(NonNegativeInt)"
+        },
+        "heaviestAgents": {
+          "presence": "required",
+          "schema": "Schema.Array(HostPressureAgent)"
+        },
+        "severeSince": {
+          "presence": "optionalKey",
+          "schema": "HostPressureSevereSince"
+        }
+      }
+    },
+    "HostPressureAgent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.NullOr(ThreadId)"
+        },
+        "agent": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "memoryBytes": {
+          "presence": "required",
+          "schema": "NonNegativeInt"
+        },
+        "cpuCores": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Number)"
+        }
+      }
+    },
+    "ExecutionEnvironmentDescriptor": {
+      "fields": {
+        "environmentId": {
+          "presence": "required",
+          "schema": "EnvironmentId"
+        },
+        "label": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "platform": {
+          "presence": "required",
+          "schema": "ExecutionEnvironmentPlatform"
+        },
+        "serverVersion": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "orchestrationProtocolVersion": {
+          "presence": "optionalKey",
+          "schema": "Schema.Int"
+        },
+        "databaseMigration": {
+          "presence": "optionalKey",
+          "schema": "Schema.Int"
+        },
+        "capabilities": {
+          "presence": "required",
+          "schema": "ExecutionEnvironmentCapabilities"
+        }
+      }
+    },
+    "ExecutionEnvironmentCapabilities": {
+      "fields": {
+        "repositoryIdentity": {
+          "presence": "decodingDefault",
+          "schema": "Schema.Boolean"
+        },
+        "connectionProbe": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "accessTokenRenewal": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "attachmentUploads": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "questionAttachments": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "fileAttachments": {
+          "presence": "optionalKey",
+          "schema": {
+            "fields": {
+              "maxUploadBytes": {
+                "presence": "required",
+                "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))"
+              }
+            }
+          }
+        },
+        "pullRequests": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "pullRequestChecks": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "issues": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "sideChats": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "vcsBranchStatus": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "inlineMessageContext": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "requiredWorktreeBootstrap": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadSettlement": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadAutoSettlement": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "storageCleanup": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "storageCleanupRun": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "databaseStorage": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "otlpEndpointCheck": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "secretSourceCheck": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "projectWorktreeCleanup": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "settledWorktreeCleanup": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "worktreesDirectory": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "fastWorktreeCheckout": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadAutoSettlementScope": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadRestartContinuation": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "projectSettingsOverrides": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "projectProviderInstanceOverrides": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadSnooze": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadForceStop": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "hostPressure": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "environmentThemes": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "usageLimitSources": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "providerWorkspaceSnapshotsOnDemand": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "modelCatalogRefresh": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "usagePriceOverrides": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "usageModelAliases": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadPinning": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadPinReorder": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadActiveReorder": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadAutoSettleOptOut": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadProjectFromScratch": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadTitleRegeneration": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadVisitedTracking": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadPullRequestLinking": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "serverResolvedCommandContext": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadStop": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "localServerStop": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "previewTunnelSetting": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadPullRequests": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadPullRequestWatch": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "pullRequestStackActions": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "serverSelfUpdate": {
+          "presence": "optionalKey",
+          "schema": "ServerSelfUpdateCapability"
+        },
+        "npmReleaseLookup": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "serverInstallation": {
+          "presence": "required",
+          "schema": "ForwardCompatibleOptional(ServerInstallation)"
+        },
+        "serverSelfUpdateProgress": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "serverUpdateStaging": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "serverUpdateThreadContinuation": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "agentActivityPublishing": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "projectCloneTracking": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "projectOrganization": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadWorkspaceMoves": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "ignoredFileListing": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "ignoredFileSearch": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "environmentIcon": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "desktopAppUpdate": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "desktopAppChannelSwitch": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "commandOutputStreaming": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "serverBrowser": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "peerLinks": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "mcpModeLimitHeader": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "linkFence": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "linkThreadStream": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "linkClientPairing": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "linkPairingForLink": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "threadImport": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "mcpApprovalCodes": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "peerLinkPairingCodes": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "mcpHostedApproval": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "triage": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "oneTimeSchedules": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "freshContext": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "scheduledTaskThreadModes": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "voiceTranscription": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "cloudVoiceTranscription": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "shellThreadFamilies": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "shellOlderSettled": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "htmlPreviewTheme": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "linkedThreadRefreshes": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "agentFeedback": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "issueLinkedThreads": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "issueTrackerAccounts": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        }
+      }
+    },
+    "ExecutionEnvironmentPlatform": {
+      "fields": {
+        "os": {
+          "presence": "required",
+          "schema": "ExecutionEnvironmentPlatformOs"
+        },
+        "arch": {
+          "presence": "required",
+          "schema": "ExecutionEnvironmentPlatformArch"
+        },
+        "machine": {
+          "presence": "required",
+          "schema": "ForwardCompatibleOptional(EnvironmentMachineKind)"
+        }
+      }
+    },
+    "ExecutionEnvironmentPlatformOs": {
+      "Literals": [
+        "\"darwin\"",
+        "\"linux\"",
+        "\"windows\"",
+        "\"unknown\""
+      ]
+    },
+    "ExecutionEnvironmentPlatformArch": {
+      "Literals": [
+        "\"arm64\"",
+        "\"x64\"",
+        "\"other\""
+      ]
+    },
+    "ServerInstallation": {
+      "Union": [
+        {
+          "fields": {
+            "kind": {
+              "presence": "required",
+              "schema": {
+                "Literals": [
+                  "\"npx\"",
+                  "\"pnpm-dlx\"",
+                  "\"bunx\""
+                ]
+              }
+            }
+          }
+        },
+        {
+          "fields": {
+            "kind": {
+              "presence": "required",
+              "schema": "Schema.Literal(\"npm-global\")"
+            },
+            "prefix": {
+              "presence": "required",
+              "schema": "TrimmedNonEmptyString"
+            }
+          }
+        },
+        {
+          "fields": {
+            "kind": {
+              "presence": "required",
+              "schema": "Schema.Literal(\"t3-launcher\")"
+            },
+            "launcher": {
+              "presence": "required",
+              "schema": "InstalledPath"
+            },
+            "baseDir": {
+              "presence": "required",
+              "schema": "InstalledPath"
+            }
+          }
+        }
+      ]
+    },
+    "ServerSelfUpdateCapability": {
+      "Literals": [
+        "\"boot-service\"",
+        "\"respawn\"",
+        "\"desktop-managed\""
+      ]
+    },
+    "OptionalBearerHeaders": {
+      "fields": {
+        "authorization": {
+          "presence": "optionalKey",
+          "schema": "Schema.String"
+        },
+        "dpop": {
+          "presence": "optionalKey",
+          "schema": "Schema.String"
+        }
+      }
+    },
+    "OptionalDpopProofHeaders": {
+      "fields": {
+        "dpop": {
+          "presence": "optionalKey",
+          "schema": "Schema.String"
+        }
+      }
+    },
+    "ServerAuthDescriptor": {
+      "fields": {
+        "policy": {
+          "presence": "required",
+          "schema": "ServerAuthPolicy"
+        },
+        "bootstrapMethods": {
+          "presence": "required",
+          "schema": "Schema.Array(ServerAuthBootstrapMethod)"
+        },
+        "sessionMethods": {
+          "presence": "required",
+          "schema": "Schema.Array(ServerAuthSessionMethod)"
+        },
+        "sessionCookieName": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "serverUpdateScope": {
+          "presence": "optionalKey",
+          "schema": "Schema.Literal(AuthEnvironmentMaintainScope)"
+        }
+      }
+    },
+    "ServerAuthPolicy": {
+      "Literals": [
+        "\"desktop-managed-local\"",
+        "\"loopback-browser\"",
+        "\"remote-reachable\"",
+        "\"unsafe-no-auth\""
+      ]
+    },
+    "ServerAuthBootstrapMethod": {
+      "Literals": [
+        "\"desktop-bootstrap\"",
+        "\"one-time-token\""
+      ]
+    },
+    "ServerAuthSessionMethod": {
+      "Literals": [
+        "\"browser-session-cookie\"",
+        "\"bearer-access-token\"",
+        "\"dpop-access-token\""
+      ]
+    },
+    "AuthTokenExchangeRequest": {
+      "fields": {
+        "grant_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(AuthTokenExchangeGrantType)"
+        },
+        "subject_token": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "subject_token_type": {
+          "presence": "required",
+          "schema": {
+            "Literals": [
+              "AuthEnvironmentBootstrapTokenType",
+              "AuthAccessTokenType"
+            ]
+          }
+        },
+        "requested_token_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(AuthAccessTokenType)"
+        },
+        "scope": {
+          "presence": "optionalKey",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "client_label": {
+          "presence": "optionalKey",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "client_device_type": {
+          "presence": "optionalKey",
+          "schema": "AuthClientMetadataDeviceType"
+        },
+        "client_os": {
+          "presence": "optionalKey",
+          "schema": "TrimmedNonEmptyString"
+        }
+      },
+      "suffix": ".pipe(HttpApiSchema.asFormUrlEncoded())"
+    },
+    "AuthAccessTokenResult": {
+      "fields": {
+        "access_token": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "issued_token_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(AuthAccessTokenType)"
+        },
+        "token_type": {
+          "presence": "required",
+          "schema": {
+            "Literals": [
+              "\"Bearer\"",
+              "\"DPoP\""
+            ]
+          }
+        },
+        "expires_in": {
+          "presence": "required",
+          "schema": "Schema.Number"
+        },
+        "scope": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        }
+      }
+    },
+    "AuthTokenExchangeGrantType": "\"urn:ietf:params:oauth:grant-type:token-exchange\"",
+    "AuthAccessTokenType": "\"urn:ietf:params:oauth:token-type:access_token\"",
+    "AuthEnvironmentBootstrapTokenType": "\"urn:t3:params:oauth:token-type:environment-bootstrap\"",
+    "AuthClientMetadataDeviceType": {
+      "Literals": [
+        "\"desktop\"",
+        "\"mobile\"",
+        "\"tablet\"",
+        "\"bot\"",
+        "\"unknown\""
+      ]
+    },
+    "AuthCreatePairingCredentialInput": {
+      "Union": [
+        {
+          "fields": {
+            "label": {
+              "presence": "optionalKey",
+              "schema": "TrimmedNonEmptyString"
+            },
+            "scopes": {
+              "presence": "optionalKey",
+              "schema": "AuthGrantScopes"
+            },
+            "access": {
+              "presence": "optionalKey",
+              "schema": "AuthMcpClientAccess"
+            },
+            "purpose": {
+              "presence": "optionalKey",
+              "schema": "Schema.Undefined"
+            }
+          }
+        },
+        {
+          "fields": {
+            "label": {
+              "presence": "optionalKey",
+              "schema": "TrimmedNonEmptyString"
+            },
+            "scopes": {
+              "presence": "optionalKey",
+              "schema": "AuthGrantScopes"
+            },
+            "access": {
+              "presence": "required",
+              "schema": "AuthMcpClientAccess"
+            },
+            "purpose": {
+              "presence": "required",
+              "schema": "Schema.Literal(\"peer-link\")"
+            }
+          }
+        }
+      ]
+    },
+    "AuthPairingCredentialResult": {
+      "fields": {
+        "id": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "credential": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "label": {
+          "presence": "optionalKey",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "expiresAt": {
+          "presence": "required",
+          "schema": "Schema.DateTimeUtc"
+        },
+        "purpose": {
+          "presence": "optionalKey",
+          "schema": "Schema.Literal(\"peer-link\")"
+        },
+        "access": {
+          "presence": "optionalKey",
+          "schema": "AuthMcpClientAccess"
+        }
+      }
+    },
+    "AuthMcpClientAccess": {
+      "Literals": [
+        "\"read-only\"",
+        "\"approval-required\"",
+        "\"auto-accept-edits\"",
+        "\"auto\"",
+        "\"full-access\""
+      ]
+    },
+    "AuthWebSocketTicketParams": {
+      "fields": {
+        "use": {
+          "presence": "required",
+          "schema": "AuthWebSocketTicketUse"
+        }
+      }
+    },
+    "AuthWebSocketTicketUse": {
+      "Literals": [
+        "\"rpc\"",
+        "\"media\""
+      ]
+    },
+    "AuthWebSocketTicketResult": {
+      "fields": {
+        "ticket": {
+          "presence": "required",
+          "schema": "Schema.RedactedFromValue(TrimmedNonEmptyString)"
+        },
+        "expiresAt": {
+          "presence": "required",
+          "schema": "Schema.DateTimeUtc"
+        }
+      }
+    },
+    "RelayDpopAccessTokenRequest": {
+      "fields": {
+        "grant_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(RelayDpopTokenExchangeGrantType)"
+        },
+        "subject_token": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "subject_token_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(RelayJwtSubjectTokenType)"
+        },
+        "requested_token_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(RelayAccessTokenType)"
+        },
+        "resource": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "scope": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "client_id": {
+          "presence": "required",
+          "schema": "RelayPublicClientId"
+        }
+      },
+      "suffix": ".pipe(HttpApiSchema.asFormUrlEncoded())"
+    },
+    "RelayDpopAccessTokenResponse": {
+      "fields": {
+        "access_token": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "issued_token_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(RelayAccessTokenType)"
+        },
+        "token_type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"DPoP\")"
+        },
+        "expires_in": {
+          "presence": "required",
+          "schema": "Schema.Int.check(Schema.isGreaterThan(0))"
+        },
+        "scope": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        }
+      }
+    },
+    "RelayDpopProofRequestHeaders": {
+      "fields": {
+        "dpop": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        }
+      }
+    },
+    "RelayDpopRequestHeaders": {
+      "fields": {
+        "authorization": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        },
+        "dpop": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyString"
+        }
+      }
+    },
+    "RelayDpopTokenExchangeGrantType": "\"urn:ietf:params:oauth:grant-type:token-exchange\"",
+    "RelayJwtSubjectTokenType": "\"urn:ietf:params:oauth:token-type:jwt\"",
+    "RelayAccessTokenType": "\"urn:ietf:params:oauth:token-type:access_token\"",
+    "RelayPublicClientId": {
+      "Literals": [
+        "\"t3-mobile\"",
+        "\"t3-web\""
+      ]
+    },
+    "TerminalOpenInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "TerminalIdSchema"
+        },
+        "cwd": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "worktreePath": {
+          "presence": "optional",
+          "schema": "Schema.NullOr(TrimmedNonEmptyStringSchema)"
+        },
+        "cols": {
+          "presence": "optional",
+          "schema": "TerminalColsSchema"
+        },
+        "rows": {
+          "presence": "optional",
+          "schema": "TerminalRowsSchema"
+        },
+        "env": {
+          "presence": "optional",
+          "schema": "TerminalEnvSchema"
+        },
+        "providerInstanceId": {
+          "presence": "optional",
+          "schema": "ProviderInstanceId"
+        },
+        "stopOnSettle": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        }
+      }
+    },
+    "TerminalAttachInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "TerminalIdSchema"
+        },
+        "supportsSnapshotSequenceState": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        },
+        "cwd": {
+          "presence": "optional",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "worktreePath": {
+          "presence": "optional",
+          "schema": "Schema.NullOr(TrimmedNonEmptyStringSchema)"
+        },
+        "cols": {
+          "presence": "optional",
+          "schema": "TerminalColsSchema"
+        },
+        "rows": {
+          "presence": "optional",
+          "schema": "TerminalRowsSchema"
+        },
+        "env": {
+          "presence": "optional",
+          "schema": "TerminalEnvSchema"
+        },
+        "providerInstanceId": {
+          "presence": "optional",
+          "schema": "ProviderInstanceId"
+        },
+        "stopOnSettle": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        },
+        "restartIfNotRunning": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        },
+        "resume": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        },
+        "maxHistoryBytes": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        }
+      }
+    },
+    "TerminalObserveInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "TerminalIdSchema"
+        },
+        "supportsSnapshotSequenceState": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        }
+      }
+    },
+    "TerminalWriteInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "TerminalIdSchema"
+        },
+        "data": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isMaxLength(TERMINAL_WRITE_MAX_LENGTH))"
+        },
+        "bracketedPaste": {
+          "presence": "optionalKey",
+          "schema": {
+            "Literals": [
+              "\"start\"",
+              "\"continue\"",
+              "\"end\"",
+              "\"abort\""
+            ]
+          }
+        },
+        "plainWrite": {
+          "presence": "optionalKey",
+          "schema": {
+            "Literals": [
+              "\"start\"",
+              "\"continue\"",
+              "\"end\"",
+              "\"abort\""
+            ]
+          }
+        },
+        "binary": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "reply": {
+          "presence": "optionalKey",
+          "schema": "Schema.Boolean"
+        },
+        "expectedPid": {
+          "presence": "optionalKey",
+          "schema": "Schema.Int.check(Schema.isGreaterThan(0))"
+        }
+      },
+      "suffix": ".check(Schema.makeFilter(({data,plainWrite})=>(plainWrite===\"abort\")===(data.length===0)))"
+    },
+    "TerminalResizeInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "TerminalIdSchema"
+        },
+        "cols": {
+          "presence": "required",
+          "schema": "TerminalColsSchema"
+        },
+        "rows": {
+          "presence": "required",
+          "schema": "TerminalRowsSchema"
+        }
+      }
+    },
+    "TerminalClearInput": "TerminalSessionInput",
+    "TerminalCloseInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "optional",
+          "schema": "TerminalIdSchema"
+        },
+        "deleteHistory": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        }
+      }
+    },
+    "TerminalEnvSchema": "Schema.Record(TerminalEnvKeySchema,TerminalEnvValueSchema).check(Schema.isMaxProperties(128))",
+    "TerminalEnvKeySchema": "Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9]*$/)).check(Schema.isMaxLength(128))",
+    "TerminalEnvValueSchema": "Schema.String.check(Schema.isMaxLength(8192))",
+    "TerminalSummary": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "cwd": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "worktreePath": {
+          "presence": "required",
+          "schema": "Schema.NullOr(TrimmedNonEmptyStringSchema)"
+        },
+        "status": {
+          "presence": "required",
+          "schema": "TerminalSessionStatus"
+        },
+        "pid": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)))"
+        },
+        "exitCode": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int)"
+        },
+        "exitSignal": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int)"
+        },
+        "hasRunningSubprocess": {
+          "presence": "required",
+          "schema": "Schema.Boolean"
+        },
+        "label": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isMaxLength(128))"
+        },
+        "updatedAt": {
+          "presence": "required",
+          "schema": "Schema.String"
+        }
+      }
+    },
+    "TerminalMetadataStreamEvent": {
+      "Union": [
+        "TerminalMetadataSnapshotEvent",
+        "TerminalMetadataUpsertEvent",
+        "TerminalMetadataRemoveEvent"
+      ]
+    },
+    "TerminalSessionSnapshot": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "cwd": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "worktreePath": {
+          "presence": "required",
+          "schema": "Schema.NullOr(TrimmedNonEmptyStringSchema)"
+        },
+        "status": {
+          "presence": "required",
+          "schema": "TerminalSessionStatus"
+        },
+        "pid": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)))"
+        },
+        "supportsConditionalWrites": {
+          "presence": "optional",
+          "schema": "Schema.Boolean"
+        },
+        "history": {
+          "presence": "required",
+          "schema": "Schema.String"
+        },
+        "historySequenceState": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isBetween({minimum:1,maximum:(0xdbff<<3)|SEQUENCE_OSC}))"
+        },
+        "exitCode": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int)"
+        },
+        "exitSignal": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int)"
+        },
+        "label": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isMaxLength(128))"
+        },
+        "updatedAt": {
+          "presence": "required",
+          "schema": "Schema.String"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "cols": {
+          "presence": "optional",
+          "schema": "TerminalColsSchema"
+        },
+        "rows": {
+          "presence": "optional",
+          "schema": "TerminalRowsSchema"
+        },
+        "error": {
+          "presence": "optional",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        }
+      }
+    },
+    "TerminalSessionStatus": {
+      "Literals": [
+        "\"starting\"",
+        "\"running\"",
+        "\"exited\"",
+        "\"error\""
+      ]
+    },
+    "TerminalAttachStreamEvent": {
+      "Union": [
+        "TerminalAttachSnapshotEvent",
+        "TerminalOutputEvent",
+        "TerminalExitedEvent",
+        "TerminalClosedEvent",
+        "TerminalErrorEvent",
+        "TerminalClearedEvent",
+        "TerminalRestartedEvent",
+        "TerminalActivityEvent"
+      ]
+    },
+    "TerminalSessionInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "TerminalIdSchema"
+        }
+      }
+    },
+    "TerminalThreadInput": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "TrimmedNonEmptyStringSchema"
+        }
+      }
+    },
+    "TerminalColsSchema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(Schema.isLessThanOrEqualTo(1000))",
+    "TerminalRowsSchema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(Schema.isLessThanOrEqualTo(500))",
+    "TerminalIdSchema": "TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(128))",
+    "TerminalAttachSnapshotEvent": {
+      "fields": {
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"snapshot\")"
+        },
+        "snapshot": {
+          "presence": "required",
+          "schema": "TerminalSessionSnapshot"
+        }
+      }
+    },
+    "TerminalEvent": {
+      "Union": [
+        "TerminalStartedEvent",
+        "TerminalOutputEvent",
+        "TerminalExitedEvent",
+        "TerminalClosedEvent",
+        "TerminalErrorEvent",
+        "TerminalClearedEvent",
+        "TerminalRestartedEvent",
+        "TerminalActivityEvent"
+      ]
+    },
+    "TerminalStartedEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"started\")"
+        },
+        "snapshot": {
+          "presence": "required",
+          "schema": "TerminalSessionSnapshot"
+        }
+      }
+    },
+    "TerminalEventBaseSchema": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        }
+      }
+    },
+    "TerminalMetadataSnapshotEvent": {
+      "fields": {
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"snapshot\")"
+        },
+        "terminals": {
+          "presence": "required",
+          "schema": "Schema.Array(TerminalSummary)"
+        },
+        "managerId": {
+          "presence": "optional",
+          "schema": "Schema.String"
+        }
+      }
+    },
+    "TerminalMetadataUpsertEvent": {
+      "fields": {
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"upsert\")"
+        },
+        "terminal": {
+          "presence": "required",
+          "schema": "TerminalSummary"
+        }
+      }
+    },
+    "TerminalMetadataRemoveEvent": {
+      "fields": {
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"remove\")"
+        },
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        }
+      }
+    },
+    "TerminalOutputEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"output\")"
+        },
+        "data": {
+          "presence": "required",
+          "schema": "Schema.String"
+        }
+      }
+    },
+    "TerminalExitedEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"exited\")"
+        },
+        "exitCode": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int)"
+        },
+        "exitSignal": {
+          "presence": "required",
+          "schema": "Schema.NullOr(Schema.Int)"
+        }
+      }
+    },
+    "TerminalClosedEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"closed\")"
+        }
+      }
+    },
+    "TerminalErrorEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"error\")"
+        },
+        "message": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        }
+      }
+    },
+    "TerminalClearedEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"cleared\")"
+        },
+        "pendingControlSequence": {
+          "presence": "optionalKey",
+          "schema": "Schema.String"
+        }
+      }
+    },
+    "TerminalRestartedEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"restarted\")"
+        },
+        "snapshot": {
+          "presence": "required",
+          "schema": "TerminalSessionSnapshot"
+        }
+      }
+    },
+    "TerminalActivityEvent": {
+      "fields": {
+        "threadId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "terminalId": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isNonEmpty())"
+        },
+        "sequence": {
+          "presence": "optional",
+          "schema": "Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))"
+        },
+        "type": {
+          "presence": "required",
+          "schema": "Schema.Literal(\"activity\")"
+        },
+        "hasRunningSubprocess": {
+          "presence": "required",
+          "schema": "Schema.Boolean"
+        },
+        "label": {
+          "presence": "required",
+          "schema": "Schema.String.check(Schema.isMaxLength(128))"
+        },
+        "cols": {
+          "presence": "optional",
+          "schema": "TerminalColsSchema"
+        },
+        "rows": {
+          "presence": "optional",
+          "schema": "TerminalRowsSchema"
+        }
+      }
+    }
+  }
+}

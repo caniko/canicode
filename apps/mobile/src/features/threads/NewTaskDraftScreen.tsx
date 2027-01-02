@@ -36,7 +36,6 @@ import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-co
 
 import {
   AuthOrchestrationOperateScope,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
@@ -62,6 +61,8 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
+  notifyMobileDraftPendingSend,
+  runWithMobileComposerDraftSyncSuppressed,
   updateComposerDraftSettings,
   scheduleUnusedComposerAttachmentCleanup,
 } from "../../state/use-composer-drafts";
@@ -698,6 +699,7 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    const submittedDraft = getComposerDraftSnapshot(draftKey);
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
     });
@@ -722,18 +724,37 @@ export function NewTaskDraftScreen(props: {
         submittedThreadParams(String(message.environmentId), String(message.threadId)),
       ),
     );
-    // The composer has moved to the submitted thread; a pick still converting
-    // would otherwise resurrect this draft.
-    abortComposerDraftOperations(draftKey);
     const draftSnapshot = getComposerDraftSnapshot(draftKey);
-    // The queued message owns the attachments now, so the sweep is deferred
-    // until the write confirms it.
-    clearComposerDraftContent(draftKey, {
-      clearModelSelection: true,
-      clearWorkspaceSelection: true,
-      deferAttachmentCleanup: true,
-    });
-    scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
+    const newerSyncedDraftArrived =
+      (message.consumedDraft !== undefined &&
+        (draftSnapshot.syncUpdatedAtMs ?? 0) > message.consumedDraft.maxUpdatedAtMs) ||
+      (draftSnapshot.syncUpdatedAtMs !== undefined &&
+        draftSnapshot.syncUpdatedAtMs === submittedDraft.syncUpdatedAtMs &&
+        draftSnapshot.syncOriginClientId !== submittedDraft.syncOriginClientId);
+    if (!newerSyncedDraftArrived) {
+      // The composer has moved to the submitted thread; a pick still converting
+      // would otherwise resurrect this draft.
+      abortComposerDraftOperations(draftKey);
+      // The queued message owns the attachments now, so the sweep is deferred
+      // until the write confirms it.
+      if (message.consumedDraft !== undefined) {
+        runWithMobileComposerDraftSyncSuppressed(() => {
+          notifyMobileDraftPendingSend(draftKey);
+          clearComposerDraftContent(draftKey, {
+            clearModelSelection: true,
+            clearWorkspaceSelection: true,
+            deferAttachmentCleanup: true,
+          });
+        });
+      } else {
+        clearComposerDraftContent(draftKey, {
+          clearModelSelection: true,
+          clearWorkspaceSelection: true,
+          deferAttachmentCleanup: true,
+        });
+      }
+      scheduleUnusedComposerAttachmentCleanup(draftSnapshot.attachments);
+    }
     return message.messageId;
   }
 
@@ -1070,7 +1091,7 @@ export function NewTaskDraftScreen(props: {
       threadId: ThreadId.make(creationMetadata.threadId),
       modelSelection: flow.selectedModel,
       runtimeMode: flow.runtimeMode,
-      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      interactionMode: flow.interactionMode,
       branch: flow.selectedBranchName,
       worktreePath: flow.selectedWorktreePath,
       createdAt: creationMetadata.createdAt,

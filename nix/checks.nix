@@ -4,64 +4,88 @@
   src,
   home-manager,
   canicodeModule,
-  packages ? {},
-  serverEntry ? null,
-  ...
+  products,
+  legacy,
+  craneLib,
+  cargoArgs,
 }: let
   inherit (pkgs) lib;
   scripts = "${src}/scripts/guardrails";
-  node = pkgs.nodejs_24 or pkgs.nodejs;
+  inherit (products) canicode-web canicode-server canicode-evals;
   check = name: kind: inputs: script:
     core.mkGuardrailCheck {
       inherit pkgs src kind script;
       name = "canicode-${name}";
       nativeBuildInputs = [pkgs.bash] ++ inputs;
     };
-  artifactPaths = lib.unique (map toString (lib.filter lib.isDerivation (builtins.attrValues packages)));
-  server = packages.canicode-server or null;
-  entry =
-    if serverEntry != null
-    then serverEntry
-    else if builtins.pathExists (src + "/apps/server/dist/bin.mjs")
-    then "${src}/apps/server/dist/bin.mjs"
-    else null;
+  artifactPaths = map toString (builtins.attrValues products);
+  requiredProducts =
+    [
+      "canicode-native"
+      "canicode-server"
+      "canicode-cli"
+      "canicode-desktop"
+      "canicode-web"
+      "canicode-evals"
+      "canicode-tools"
+      "canicode-upstream-watch"
+      "release-bundle"
+    ]
+    ++ lib.optional (pkgs.stdenv.hostPlatform.system == "x86_64-linux") "canicode-android-apk";
+  missing = lib.subtractLists (builtins.attrNames products) requiredProducts;
+  rustCheck = pname: {
+    inherit pname;
+    doInstallCargoArtifacts = false;
+  };
 in
-  {
-    home-manager-settings = import ./check-settings.nix {inherit pkgs home-manager canicodeModule;};
-    banned-endpoints = check "banned-endpoints" "static" (with pkgs; [ripgrep unzip gnutar gzip bzip2 xz zstd]) ''
-      bash "${scripts}/check-banned-endpoints.sh" --root "${src}"
-      ${lib.optionalString (artifactPaths != []) ''
+  assert lib.assertMsg (missing == []) "Missing Canicode products: ${lib.concatStringsSep ", " missing}";
+    {
+      home-manager-settings = import ./check-settings.nix {inherit pkgs home-manager canicodeModule;};
+      banned-endpoints = check "banned-endpoints" "static" (with pkgs; [ripgrep unzip gnutar gzip bzip2 xz zstd]) ''
+        cd "${src}"
+        bash "${scripts}/check-banned-endpoints.sh" --root "$PWD"
+        bash "${scripts}/check-banned-endpoints.sh" --root "$PWD" -- crates/*/src apps/mobile-android/app/src/main
         bash "${scripts}/check-banned-endpoints.sh" --root "${src}" --artifact -- ${lib.escapeShellArgs artifactPaths}
-      ''}
-    '';
-    mobile-contract = check "mobile-contract" "contract" [node] ''
-      node "${scripts}/check-mobile-contract.ts" --root "${src}"
-    '';
-    piying-features = check "piying-features" "feature" [pkgs.python3] ''
-      bash "${scripts}/check-piying-features.sh" --root "${src}"
-    '';
-    zero-bloat = check "zero-bloat" "static" [pkgs.ripgrep] ''
-      bash "${scripts}/check-zero-bloat.sh" --root "${src}"
-    '';
-  }
-  // lib.optionalAttrs (server != null || entry != null) {
-    zero-egress = check "zero-egress" "contract" [node pkgs.git] ''
-      ${
-        if server != null
-        then ''
-          server=
-          for candidate in ${lib.escapeShellArgs (lib.unique [(server.meta.mainProgram or "canicode-server") "canicode" "t3"])}; do
-            if [[ -x "${server}/bin/$candidate" ]]; then server="${server}/bin/$candidate"; break; fi
-          done
-          if [[ -z "$server" ]]; then
-            echo 'zero-egress: canicode-server package has no executable CLI' >&2
-            exit 1
-          fi
-          bash "${scripts}/check-zero-egress.sh" --root "${src}" --preload-only --server-cmd "$server"
-        ''
-        else ''
-          bash "${scripts}/check-zero-egress.sh" --root "${src}" --preload-only --server-entry ${lib.escapeShellArg (toString entry)}
-        ''
-      }
-    '';
-  }
+      '';
+      cargo-deny = craneLib.cargoDeny (cargoArgs
+        // rustCheck "canicode-policy"
+        // {
+          cargoDenyExtraArgs = "--locked --offline";
+        });
+      mobile-contract = craneLib.cargoTest (cargoArgs
+        // rustCheck "canicode-mobile-contract"
+        // {
+          doCheck = true;
+          cargoExtraArgs = "--locked --offline -p canicode-mobile-ffi --test mobile_contract";
+        });
+      piying-features = craneLib.mkCargoDerivation (cargoArgs
+        // rustCheck "canicode-piying-features"
+        // {
+          nativeBuildInputs = [pkgs.python3];
+          buildPhaseCargoCommand = ''
+            bash "${scripts}/check-piying-features.sh" --root "$PWD" --require-manifests
+          '';
+        });
+      wasm-ui-check = pkgs.runCommand "canicode-wasm-ui-check" {} ''
+        test -s ${canicode-web}/index.html
+        test -s ${canicode-web}/assets/app.*.wasm.br
+        for notice in Ghostty-LICENSE Ghostty-VERSION THIRD_PARTY_NOTICES.md; do
+          cmp ${../assets/notices}/"$notice" ${canicode-web}/notices/"$notice"
+        done
+        sha256sum ${canicode-web}/assets/*.wasm > "$out"
+      '';
+      evals-offline = pkgs.runCommand "canicode-evals-offline" {} ''
+        HOME="$TMPDIR" ${lib.getExe canicode-evals} check --offline --json > "$out"
+      '';
+      zero-bloat = check "zero-bloat" "static" [pkgs.ripgrep] ''
+        bash "${scripts}/check-zero-bloat.sh" --root "${src}"
+      '';
+    }
+    // import ./zero-node.nix {inherit pkgs src products legacy;}
+    // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+      zero-egress = import ./zero-egress.nix {
+        inherit pkgs;
+        server = canicode-server;
+        web = canicode-web;
+      };
+    }

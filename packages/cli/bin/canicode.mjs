@@ -41,7 +41,10 @@ function resolveProductHomePath() {
 }
 
 function productHome() {
-  return ensureProductHome(resolveProductHomePath(), { claim: true, homeDirectory: NodeOS.homedir() });
+  return ensureProductHome(resolveProductHomePath(), {
+    claim: true,
+    homeDirectory: NodeOS.homedir(),
+  });
 }
 
 const isTransient = (status) => status === 408 || status === 429 || status >= 500;

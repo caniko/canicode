@@ -12,6 +12,7 @@ import {
   threadDragAction,
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
+import { canDropThreadsOnThread } from "@t3tools/client-runtime/state/thread-groups";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import { msg, part, plural } from "gt-i18n";
@@ -46,7 +47,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { impactHaptic } from "../../ui/uikit.ts";
 import { threadDragGapOffset } from "./threadDragGap.ts";
-import { moveThread } from "./threadListActions.ts";
+import { groupThreads, moveThread } from "./threadListActions.ts";
 
 const ROW_HEIGHT = 60;
 const HEADER_HEIGHT = 44;
@@ -70,6 +71,7 @@ type Drag = {
   readonly thread: EnvironmentThreadShell;
   readonly startY: number;
   destination: Destination | null;
+  groupTarget: EnvironmentThreadShell | null;
 };
 
 const SECTION_LABELS = {
@@ -84,6 +86,7 @@ function ArrangementRow(props: {
   readonly offset: number;
   readonly lifted: boolean;
   readonly dragging: boolean;
+  readonly groupDropTarget?: boolean;
   readonly children: ReactNode;
 }) {
   const theme = useTheme();
@@ -112,6 +115,15 @@ function ArrangementRow(props: {
           paddingLeft: 20,
           paddingRight: 12,
         }}
+        style={
+          props.groupDropTarget
+            ? {
+                background: theme.splitSelection,
+                borderColor: theme.primary,
+                cornerRadius: 8,
+              }
+            : undefined
+        }
       >
         {props.children}
       </View>
@@ -316,37 +328,51 @@ export function ThreadArrangementSheet() {
     const target =
       currentRows.find((row) => contentY < row.offset + row.height) ?? currentRows.at(-1);
     let destination: Destination | null = null;
+    let groupTarget: EnvironmentThreadShell | null = null;
     if (
       target &&
       y >= 0 &&
       y <= height &&
       (target.section === "pinned" || target.section === "active" || target.section === "settled")
     ) {
-      const candidate: Destination = {
-        section: target.section,
-        targetId: target.thread ? target.key : null,
-        placement:
-          !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
-      };
-      if (target.section === "settled") {
-        if (
-          current.sourceSection !== "settled" &&
-          latest.current.configs.has(current.thread.environmentId)
+      const inMiddleZone =
+        target.thread !== undefined &&
+        (target.section === "pinned" || target.section === "active") &&
+        contentY >= target.offset + target.height * 0.25 &&
+        contentY <= target.offset + target.height * 0.75 &&
+        canDropThreadsOnThread([current.thread], target.thread) &&
+        latest.current.configs.has(target.thread.environmentId);
+      if (inMiddleZone && target.thread !== undefined) {
+        groupTarget = target.thread;
+      } else {
+        const candidate: Destination = {
+          section: target.section,
+          targetId: target.thread ? target.key : null,
+          placement:
+            !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
+        };
+        if (target.section === "settled") {
+          if (
+            current.sourceSection !== "settled" &&
+            latest.current.configs.has(current.thread.environmentId)
+          ) {
+            destination = { section: "settled", targetId: null, placement: "before" };
+          }
+        } else if (
+          latest.current.planners[target.section](keyOf(current.thread), candidate) !== null
         ) {
-          destination = { section: "settled", targetId: null, placement: "before" };
+          destination = candidate;
         }
-      } else if (
-        latest.current.planners[target.section](keyOf(current.thread), candidate) !== null
-      ) {
-        destination = candidate;
       }
     }
     if (
       current.destination?.targetId !== destination?.targetId ||
       current.destination?.section !== destination?.section ||
-      current.destination?.placement !== destination?.placement
+      current.destination?.placement !== destination?.placement ||
+      current.groupTarget?.id !== groupTarget?.id
     ) {
       current.destination = destination;
+      current.groupTarget = groupTarget;
       setPreview({ ...current });
     }
   };
@@ -361,6 +387,7 @@ export function ThreadArrangementSheet() {
       thread: row.thread,
       startY: row.offset + row.height / 2 - scrollOffset,
       destination: null,
+      groupTarget: null,
     };
     setPreview({ ...drag.current });
     requestAnimationFrame(() => update(0));
@@ -368,12 +395,23 @@ export function ThreadArrangementSheet() {
 
   const finish = (cancelled: boolean) => {
     const current = drag.current;
-    if (cancelled || !current?.destination) {
+    if (cancelled || (!current?.destination && !current?.groupTarget)) {
       stop();
       return;
     }
     drag.current = null;
-    void moveThread(current.thread, current.destination).finally(stop);
+    if (current.groupTarget !== null) {
+      const targetThread = current.groupTarget;
+      const existingGroupId = targetThread.group?.id;
+      void groupThreads({
+        threads: existingGroupId ? [current.thread] : [targetThread, current.thread],
+        ...(existingGroupId === undefined ? {} : { groupId: existingGroupId }),
+      }).finally(stop);
+      return;
+    }
+    if (current.destination !== null) {
+      void moveThread(current.thread, current.destination).finally(stop);
+    }
   };
 
   const visiblePreview = preview?.orderVersion === orderVersion ? preview : null;
@@ -513,6 +551,11 @@ export function ThreadArrangementSheet() {
                   height={item.height}
                   dragging={visiblePreview !== null}
                   lifted={item.key === sourceRow?.key}
+                  groupDropTarget={
+                    thread !== undefined &&
+                    visiblePreview?.groupTarget?.environmentId === thread.environmentId &&
+                    visiblePreview?.groupTarget?.id === thread.id
+                  }
                   offset={gapOffset}
                 >
                   {thread ? (

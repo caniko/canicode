@@ -1,11 +1,17 @@
 import * as Context from "effect/Context";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
+import {
+  ClientServerSettingsPatch,
+  ClientSettingsSyncUpdateInput,
+  DEFAULT_CLIENT_SETTINGS,
+  ServerSettings,
+} from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ClientSettings from "./clientSettings.ts";
@@ -26,6 +32,29 @@ const settingsFile = Effect.gen(function* () {
   return path.join(config.stateDir, ClientSettings.CLIENT_SETTINGS_FILE_NAME);
 });
 
+const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const encodeServerSettings = Schema.encodeSync(ServerSettings);
+const decodeClientServerSettingsPatch = Schema.decodeUnknownSync(ClientServerSettingsPatch);
+const decodeSyncUpdate = Schema.decodeUnknownSync(ClientSettingsSyncUpdateInput);
+
+const retired = {
+  githubStarPromptDismissed: true,
+  effortDisplay: "bars",
+  htmlPreviewWidth: "full",
+  showSkillsInSlashMenu: false,
+  confirmThreadUnpin: false,
+  confirmThreadArchive: false,
+  threadDetailsUsageEnabled: true,
+  voiceMicrophone: "old-device",
+  pullRequestMergeMethodOverrides: { demo: "merge" },
+};
+
+it("keeps the mobile star flag readable but not writable through server patches", () => {
+  const settings = decodeServerSettings(retired);
+  assert.isTrue(encodeServerSettings(settings).githubStarPromptDismissed);
+  assert.deepEqual(decodeClientServerSettingsPatch(retired), {});
+});
+
 it.layer(NodeServices.layer)("client settings sync service", (it) => {
   it.effect("reports defaults as unseeded before anything is written", () =>
     Effect.gen(function* () {
@@ -38,6 +67,38 @@ it.layer(NodeServices.layer)("client settings sync service", (it) => {
       assert.equal(snapshot.settings.wordWrap, DEFAULT_CLIENT_SETTINGS.wordWrap);
       assert.equal(yield* fs.exists(yield* settingsFile), false);
     }).pipe(Effect.provide(layerClientSettings())),
+  );
+
+  it.effect("ignores retired-only seeds and filters stale writes before broadcasting", () =>
+    Effect.gen(function* () {
+      const service = yield* ClientSettings.ClientSettingsService;
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* settingsFile;
+      const updates = yield* service.subscribeChanges;
+      const stale = decodeSyncUpdate({
+        patch: retired,
+        onlyIfUnseeded: true,
+      });
+      assert.deepEqual(stale.patch, {});
+      assert.isFalse((yield* service.update(stale)).seeded);
+      assert.isFalse(yield* fs.exists(file));
+
+      const canonical = { threadDetailsItems: {}, voiceMicrophones: [], wordWrap: false };
+      const patch = { ...retired, ...canonical };
+      const saved = yield* service.update({ patch, onlyIfUnseeded: true });
+      const [published] = yield* updates.pipe(Stream.take(1), Stream.runCollect);
+      assert.isTrue(saved.seeded);
+      assert.deepEqual(published, saved);
+      assert.deepEqual(saved.settings.threadDetailsItems, {});
+      assert.deepEqual(saved.settings.voiceMicrophones, []);
+      assert.isFalse(saved.settings.wordWrap);
+      const stored = JSON.parse(yield* fs.readFileString(file));
+      for (const key of Object.keys(retired)) {
+        assert.notProperty(saved.settings, key);
+        assert.notProperty(stored, key);
+      }
+      assert.deepEqual(yield* service.get, saved);
+    }).pipe(Effect.scoped, Effect.provide(layerClientSettings())),
   );
 
   it.effect("merges patches key by key and persists across a restart", () =>
@@ -100,19 +161,29 @@ it.layer(NodeServices.layer)("client settings sync service", (it) => {
     }).pipe(Effect.scoped, Effect.provide(layerClientSettings())),
   );
 
-  it.effect("fills defaults for keys a stored file lacks and keeps damaged files intact", () =>
+  it.effect("defaults missing settings and drops retired keys from older files", () =>
     Effect.gen(function* () {
       const service = yield* ClientSettings.ClientSettingsService;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const file = yield* settingsFile;
       yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-      yield* fs.writeFileString(file, `{ "chatWidth": "comfortable" }`);
+      yield* fs.writeFileString(file, JSON.stringify({ ...retired, chatWidth: "comfortable" }));
 
       const loaded = yield* service.get;
       assert.equal(loaded.seeded, true);
       assert.equal(loaded.settings.chatWidth, "comfortable");
       assert.equal(loaded.settings.wordWrap, DEFAULT_CLIENT_SETTINGS.wordWrap);
+      assert.notProperty(loaded.settings, "threadDetailsItems");
+      assert.notProperty(loaded.settings, "voiceMicrophones");
+      yield* service.update({ patch: { wordWrap: false } });
+      const rewritten = JSON.parse(yield* fs.readFileString(file));
+      assert.notProperty(rewritten, "threadDetailsItems");
+      assert.notProperty(rewritten, "voiceMicrophones");
+      for (const key of Object.keys(retired)) {
+        assert.notProperty(loaded.settings, key);
+        assert.notProperty(rewritten, key);
+      }
     }).pipe(Effect.provide(layerClientSettings())),
   );
 

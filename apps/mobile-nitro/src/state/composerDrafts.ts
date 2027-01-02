@@ -2,9 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   COMPOSER_CONTEXT_MAX_RECORDS,
   type ComposerContextRecord,
+  type EnvironmentId,
   OrchestrationMessageContext,
+  SyncedComposerDraftPayload,
+  SyncedNewThreadDraftTarget,
 } from "@t3tools/contracts";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import * as Equal from "effect/Equal";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
@@ -18,10 +23,26 @@ import { appAtomRegistry } from "./registry.ts";
  */
 const DRAFTS_FILE = "composer-drafts.json";
 const SAVE_DELAY_MS = 300;
+const QUEUED_EDIT_PREFIX = "queued-edit:";
+
+export function queuedEditDraftKey(ref: {
+  readonly environmentId: string;
+  readonly threadId: string;
+}): string {
+  return `${QUEUED_EDIT_PREFIX}${ref.environmentId}:${ref.threadId}`;
+}
+
+export function isQueuedEditDraftKey(key: string): boolean {
+  return key.startsWith(QUEUED_EDIT_PREFIX);
+}
 
 export interface ComposerDraft {
   readonly text: string;
   readonly records: ReadonlyArray<ComposerContextRecord>;
+  readonly syncUpdatedAtMs?: number;
+  readonly syncOriginClientId?: string;
+  readonly syncPayload?: SyncedComposerDraftPayload;
+  readonly newTarget?: SyncedNewThreadDraftTarget;
 }
 
 const EMPTY_DRAFT: ComposerDraft = { text: "", records: [] };
@@ -30,17 +51,156 @@ const DraftsDocument = Schema.Struct({
   version: Schema.Literal(1),
   drafts: Schema.Record(
     Schema.String,
-    Schema.Struct({ text: Schema.String, context: Schema.optional(OrchestrationMessageContext) }),
+    Schema.Struct({
+      text: Schema.String,
+      context: Schema.optional(OrchestrationMessageContext),
+      syncUpdatedAtMs: Schema.optional(Schema.Number),
+      syncOriginClientId: Schema.optional(Schema.String),
+      syncPayload: Schema.optional(SyncedComposerDraftPayload),
+      newTarget: Schema.optional(SyncedNewThreadDraftTarget),
+    }),
   ),
 });
 const decodeDocument = Schema.decodeUnknownOption(Schema.fromJsonString(DraftsDocument));
 const encodeDocument = Schema.encodeUnknownSync(Schema.fromJsonString(DraftsDocument));
 
-const state = Atom.make<{
+export const composerDraftsAtom = Atom.make<{
   readonly drafts: Readonly<Record<string, ComposerDraft>>;
   readonly ready: boolean;
 }>({ drafts: {}, ready: false }).pipe(Atom.keepAlive, Atom.withLabel("nitro:composer-drafts"));
+const state = composerDraftsAtom;
 
+let nitroDraftSyncSuppressDepth = 0;
+
+export function isNitroComposerDraftSyncSuppressed(): boolean {
+  return nitroDraftSyncSuppressDepth > 0;
+}
+
+export function runWithNitroComposerDraftSyncSuppressed<T>(fn: () => T): T {
+  nitroDraftSyncSuppressDepth += 1;
+  try {
+    return fn();
+  } finally {
+    nitroDraftSyncSuppressDepth -= 1;
+  }
+}
+
+type RemoteComposerDraftListener = (key: string, nextDraft: ComposerDraft | null) => void;
+const remoteDraftListeners = new Set<RemoteComposerDraftListener>();
+
+export function onRemoteComposerDraftApplied(listener: RemoteComposerDraftListener): () => void {
+  remoteDraftListeners.add(listener);
+  return () => {
+    remoteDraftListeners.delete(listener);
+  };
+}
+
+type EnvironmentDraftCleanupListener = (environmentId: EnvironmentId) => void | Promise<void>;
+const environmentCleanupListeners = new Set<EnvironmentDraftCleanupListener>();
+
+export function onComposerDraftEnvironmentCleared(
+  listener: EnvironmentDraftCleanupListener,
+): () => void {
+  environmentCleanupListeners.add(listener);
+  return () => {
+    environmentCleanupListeners.delete(listener);
+  };
+}
+
+export function stampNitroComposerDraftSyncRevision(
+  key: string,
+  updatedAtMs: number,
+  originClientId: string,
+  syncPayload: SyncedComposerDraftPayload,
+  newTarget?: SyncedNewThreadDraftTarget,
+): void {
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(state);
+    const existing = current.drafts[key];
+    if (
+      existing === undefined &&
+      newTarget === undefined &&
+      syncPayload.attachments.length === 0 &&
+      (syncPayload.context?.records.length ?? 0) === 0
+    ) {
+      return;
+    }
+    const base = existing ?? EMPTY_DRAFT;
+    const resolvedNewTarget = newTarget ?? base.newTarget;
+    if (
+      existing !== undefined &&
+      existing.syncUpdatedAtMs === updatedAtMs &&
+      existing.syncOriginClientId === originClientId &&
+      existing.newTarget === resolvedNewTarget &&
+      Equal.equals(existing.syncPayload, syncPayload)
+    ) {
+      return;
+    }
+    appAtomRegistry.set(state, {
+      ...current,
+      drafts: {
+        ...current.drafts,
+        [key]: {
+          ...base,
+          syncUpdatedAtMs: updatedAtMs,
+          syncOriginClientId: originClientId,
+          syncPayload,
+          ...(resolvedNewTarget !== undefined ? { newTarget: resolvedNewTarget } : {}),
+        },
+      },
+    });
+    scheduleSave();
+  });
+}
+
+export function applyRemoteComposerDraft(key: string, nextDraft: ComposerDraft | null): void {
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(state);
+    const nextDrafts = { ...current.drafts };
+    const hasPersistedPayload =
+      nextDraft?.newTarget !== undefined ||
+      (nextDraft?.syncPayload !== undefined &&
+        (nextDraft.syncPayload.attachments.length > 0 ||
+          (nextDraft.syncPayload.context?.records.length ?? 0) > 0));
+    const normalized =
+      nextDraft === null ||
+      (nextDraft.text.trim() === "" && nextDraft.records.length === 0 && !hasPersistedPayload)
+        ? null
+        : nextDraft;
+    if (normalized === null) {
+      delete nextDrafts[key];
+    } else {
+      nextDrafts[key] = normalized;
+    }
+    appAtomRegistry.set(state, { ...current, drafts: nextDrafts });
+    scheduleSave();
+    for (const listener of remoteDraftListeners) {
+      listener(key, normalized);
+    }
+  });
+}
+
+export function hasNewerSyncedComposerDraftRevision(input: {
+  readonly key: string;
+  readonly submittedSyncUpdatedAtMs?: number;
+  readonly submittedSyncOriginClientId?: string;
+  readonly remoteDraftApplied?: boolean;
+}): boolean {
+  if (input.remoteDraftApplied === true) return true;
+  const latest = readComposerDraft(input.key);
+  if (input.submittedSyncUpdatedAtMs !== undefined) {
+    return (
+      (latest.syncUpdatedAtMs ?? 0) > input.submittedSyncUpdatedAtMs ||
+      (input.submittedSyncOriginClientId !== undefined &&
+        latest.syncUpdatedAtMs === input.submittedSyncUpdatedAtMs &&
+        latest.syncOriginClientId !== input.submittedSyncOriginClientId)
+    );
+  }
+  return (
+    latest.syncUpdatedAtMs !== undefined &&
+    (latest.text.trim().length > 0 || latest.records.length > 0)
+  );
+}
 let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -54,14 +214,62 @@ function load() {
       const saved: Record<string, ComposerDraft> = {};
       if (document?._tag === "Some") {
         for (const [key, draft] of Object.entries(document.value.drafts)) {
-          saved[key] = { text: draft.text, records: draft.context?.records ?? [] };
+          saved[key] = {
+            text: draft.text,
+            records: draft.context?.records ?? [],
+            ...(draft.syncUpdatedAtMs !== undefined
+              ? { syncUpdatedAtMs: draft.syncUpdatedAtMs }
+              : {}),
+            ...(draft.syncOriginClientId !== undefined
+              ? { syncOriginClientId: draft.syncOriginClientId }
+              : {}),
+            ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
+            ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
+          };
         }
       }
       // Edits made before the file was read win over what it holds.
-      const current = appAtomRegistry.get(state).drafts;
-      appAtomRegistry.set(state, { drafts: { ...saved, ...current }, ready: true });
+      runWithNitroComposerDraftSyncSuppressed(() => {
+        const current = appAtomRegistry.get(state).drafts;
+        appAtomRegistry.set(state, { drafts: { ...saved, ...current }, ready: true });
+      });
     });
   return loading;
+}
+
+function persistCurrentDrafts(): Promise<void> {
+  const drafts = Object.fromEntries(
+    Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
+      isQueuedEditDraftKey(key) ||
+      (draft.text.trim() === "" &&
+        draft.records.length === 0 &&
+        draft.newTarget === undefined &&
+        (draft.syncPayload === undefined ||
+          (draft.syncPayload.attachments.length === 0 &&
+            (draft.syncPayload.context?.records.length ?? 0) === 0)))
+        ? []
+        : [
+            [
+              key,
+              {
+                text: draft.text,
+                ...(draft.records.length > 0
+                  ? { context: { version: 1 as const, records: draft.records } }
+                  : {}),
+                ...(draft.syncUpdatedAtMs !== undefined
+                  ? { syncUpdatedAtMs: draft.syncUpdatedAtMs }
+                  : {}),
+                ...(draft.syncOriginClientId !== undefined
+                  ? { syncOriginClientId: draft.syncOriginClientId }
+                  : {}),
+                ...(draft.syncPayload !== undefined ? { syncPayload: draft.syncPayload } : {}),
+                ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
+              },
+            ] as const,
+          ],
+    ),
+  );
+  return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
 }
 
 function scheduleSave() {
@@ -70,29 +278,61 @@ function scheduleSave() {
     // After the read, so a save never drops drafts the file holds.
     writes = writes
       .then(load)
-      .then(() => {
-        const drafts = Object.fromEntries(
-          Object.entries(appAtomRegistry.get(state).drafts).flatMap(([key, draft]) =>
-            draft.text.trim() === "" && draft.records.length === 0
-              ? []
-              : [
-                  [
-                    key,
-                    {
-                      text: draft.text,
-                      ...(draft.records.length > 0
-                        ? { context: { version: 1 as const, records: draft.records } }
-                        : {}),
-                    },
-                  ] as const,
-                ],
-          ),
-        );
-        return t3Platform().writeCacheFile(DRAFTS_FILE, encodeDocument({ version: 1, drafts }));
-      })
+      .then(persistCurrentDrafts)
       // A failed write leaves the draft in memory; the next edit writes again.
       .catch(() => undefined);
   }, SAVE_DELAY_MS);
+}
+
+function removeDraftsForEnvironmentFromAtom(environmentId: EnvironmentId): void {
+  runWithNitroComposerDraftSyncSuppressed(() => {
+    const current = appAtomRegistry.get(state);
+    let nextDrafts: Record<string, ComposerDraft> | null = null;
+    const removedKeys: string[] = [];
+    const queuedPrefix = `${QUEUED_EDIT_PREFIX}${environmentId}:`;
+    for (const [key, draft] of Object.entries(current.drafts)) {
+      const matchesEnv =
+        draft.newTarget?.environmentId === environmentId ||
+        key.startsWith(queuedPrefix) ||
+        parseScopedThreadKey(key)?.environmentId === environmentId;
+      if (!matchesEnv) continue;
+      nextDrafts ??= { ...current.drafts };
+      delete nextDrafts[key];
+      removedKeys.push(key);
+    }
+    if (nextDrafts !== null) {
+      appAtomRegistry.set(state, { ...current, drafts: nextDrafts });
+      for (const key of removedKeys) {
+        for (const listener of remoteDraftListeners) {
+          listener(key, null);
+        }
+      }
+    }
+  });
+}
+
+export function clearComposerDraftsForEnvironment(environmentId: EnvironmentId): Promise<void> {
+  clearTimeout(timer);
+  const listenerPromises: Array<Promise<void>> = [];
+  for (const listener of environmentCleanupListeners) {
+    try {
+      const result = listener(environmentId);
+      if (result instanceof Promise) {
+        listenerPromises.push(result.catch(() => undefined));
+      }
+    } catch {
+      // Isolate cleanup listener failures so persisted drafts still clear.
+    }
+  }
+  removeDraftsForEnvironmentFromAtom(environmentId);
+  writes = writes
+    .then(load)
+    .then(() => {
+      removeDraftsForEnvironmentFromAtom(environmentId);
+      return persistCurrentDrafts();
+    })
+    .catch(() => undefined);
+  return Promise.all([...listenerPromises, writes]).then(() => undefined);
 }
 
 function update(key: string, transform: (draft: ComposerDraft) => ComposerDraft) {
@@ -149,7 +389,16 @@ export function composerDraftContext(
 
 export function clearComposerDraft(key: string): void {
   const draft = readComposerDraft(key);
-  if (draft.text === "" && draft.records.length === 0) return;
+  if (
+    draft.text === "" &&
+    draft.records.length === 0 &&
+    draft.newTarget === undefined &&
+    draft.syncPayload === undefined &&
+    draft.syncUpdatedAtMs === undefined &&
+    draft.syncOriginClientId === undefined
+  ) {
+    return;
+  }
   update(key, () => EMPTY_DRAFT);
 }
 
@@ -160,6 +409,7 @@ export function restoreComposerDraft(
   records: ReadonlyArray<ComposerContextRecord>,
 ): void {
   update(key, (draft) => ({
+    ...(draft.newTarget !== undefined ? { newTarget: draft.newTarget } : {}),
     text,
     records: [
       ...records,
@@ -171,6 +421,10 @@ export function restoreComposerDraft(
 }
 
 const freshSessionFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));
+export const freshSessionRevisionAtom = Atom.make(0).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:fresh-session-revision"),
+);
 
 /** Set while `/clear` is armed: the thread's next message starts a fresh provider session. */
 export function freshSessionAtom(key: string) {
@@ -178,7 +432,10 @@ export function freshSessionAtom(key: string) {
 }
 
 export function setFreshSessionPending(key: string, pending: boolean): void {
-  appAtomRegistry.set(freshSessionFamily(key), pending);
+  const atom = freshSessionFamily(key);
+  if (appAtomRegistry.get(atom) === pending) return;
+  appAtomRegistry.set(atom, pending);
+  appAtomRegistry.set(freshSessionRevisionAtom, appAtomRegistry.get(freshSessionRevisionAtom) + 1);
 }
 
 const keepFullHistoryFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));

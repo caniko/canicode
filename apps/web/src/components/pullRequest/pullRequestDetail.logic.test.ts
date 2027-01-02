@@ -974,7 +974,6 @@ describe("cached pull request detail", () => {
     expect(storage.size()).toBe(21);
   });
 
-  // regression: a Source PR in a GitHub checkout offered "Open on GitHub" at a GitHub URL
   it("opens a reference on its own host, not the project's", () => {
     const github = {
       canonicalKey: "github.com/pingdotgg/t3code",
@@ -986,9 +985,14 @@ describe("cached pull request detail", () => {
       provider: SourceControlProviderKind.make("github"),
     } as const;
     const pr = { projectId: reference.projectId, repository: "pingdotgg/t3code", number: 49038 };
+    expect(pullRequestReferenceHostTarget({ ...pr, host: "gitlab.com" }, github)).toEqual({
+      provider: "gitlab",
+      url: "https://gitlab.com/pingdotgg/t3code/-/merge_requests/49038",
+    });
+    // A saved reference can outlive its forge adapter. Never link to an unrelated GitHub PR.
     expect(pullRequestReferenceHostTarget({ ...pr, host: "source.tanstack.com" }, github)).toEqual({
-      provider: "tanstack-source",
-      url: "https://source.tanstack.com/@pingdotgg/t3code/pull/49038",
+      provider: undefined,
+      url: null,
     });
     expect(pullRequestReferenceHostTarget(pr, github)).toEqual({
       provider: "github",
@@ -1011,8 +1015,22 @@ describe("cached pull request detail", () => {
       pullRequestReferenceHostTarget(
         { ...pr, repository: "team/web", host: "gitlab.acme.dev" },
         gitlab,
-      ).provider,
-    ).toBe("gitlab");
+      ),
+    ).toEqual({
+      provider: "gitlab",
+      url: "https://gitlab.acme.dev/team/web/-/merge_requests/49038",
+    });
+    expect(pullRequestReferenceHostTarget({ ...pr, host: "gitlab.com" }, gitlab)).toEqual({
+      provider: "gitlab",
+      url: "https://gitlab.com/pingdotgg/t3code/-/merge_requests/49038",
+    });
+    const hosted = { ...gitlab, webUrl: "https://gitlab.acme.dev:8443/team/web" };
+    expect(
+      pullRequestReferenceHostTarget(
+        { ...pr, repository: "team/web", host: "gitlab.acme.dev:8443" },
+        hosted,
+      ).url,
+    ).toBe("https://gitlab.acme.dev:8443/team/web/-/merge_requests/49038");
   });
 
   it("isolates stored and displayed details between hosts with the same repository and number", () => {

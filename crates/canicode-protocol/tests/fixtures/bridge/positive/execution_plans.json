@@ -1,0 +1,369 @@
+{
+  "contextInput": {
+    "projectId": "contracts"
+  },
+  "contextResult": {
+    "environmentId": "local",
+    "routing": {
+      "catalog": [
+        {
+          "instanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra",
+          "optionDescriptors": [
+            {
+              "type": "select",
+              "id": "thinking",
+              "label": "Reasoning Effort",
+              "options": [
+                {
+                  "id": "high",
+                  "label": "High"
+                },
+                {
+                  "id": "xhigh",
+                  "label": "Extra High",
+                  "isDefault": true
+                }
+              ],
+              "role": "reasoning"
+            }
+          ],
+          "optionId": "thinking",
+          "efforts": [
+            "high",
+            "xhigh"
+          ],
+          "reviewEfforts": [
+            "xhigh"
+          ]
+        }
+      ],
+      "defaults": [
+        {
+          "role": "contract_architect",
+          "pin": [
+            "ohmypi",
+            "openai-codex/gpt-6.3-astra",
+            "xhigh"
+          ]
+        }
+      ],
+      "rolesRevision": 1,
+      "policySnapshot": null
+    },
+    "planningPrompt": {
+      "roles": [
+        "contract_architect",
+        "worker_standard",
+        "reviewer_adversarial"
+      ],
+      "budget": {
+        "window": 272000,
+        "ceiling": 258000,
+        "target": 150000,
+        "handoff": 180000,
+        "stop": 200000
+      },
+      "reviewPolicy": {
+        "freshContext": true,
+        "inputs": [
+          "acceptance",
+          "ownedDiff",
+          "testOutput"
+        ],
+        "maxPasses": 1,
+        "maxFixCycles": 2
+      },
+      "handoffMaxWords": 250
+    }
+  },
+  "listInput": {
+    "projectId": "contracts",
+    "cursor": "plan-0",
+    "limit": 25
+  },
+  "listResult": {
+    "plans": [
+      {
+        "planId": "p1",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "environmentId": "local",
+        "projectId": "contracts",
+        "title": "Plan Alpha",
+        "threadCount": 2
+      }
+    ],
+    "nextCursor": null
+  },
+  "getInput": {
+    "projectId": "contracts",
+    "planId": "p1"
+  },
+  "getResult": {
+    "plan": {
+      "planId": "p1",
+      "createdAt": "2026-01-01T00:00:00Z",
+      "source": "# Plan\n",
+      "compiled": {
+        "version": 1,
+        "environmentId": "local",
+        "projectId": "contracts",
+        "title": "Plan Alpha",
+        "budget": {
+          "window": 272000,
+          "ceiling": 258000,
+          "target": 150000,
+          "handoff": 180000,
+          "stop": 200000
+        },
+        "reviewPolicy": {
+          "freshContext": true,
+          "inputs": [
+            "acceptance",
+            "ownedDiff",
+            "testOutput"
+          ],
+          "maxPasses": 1,
+          "maxFixCycles": 2
+        },
+        "handoffMaxWords": 250,
+        "threads": [
+          {
+            "id": "T1",
+            "displayLabel": "Thread 1",
+            "title": "Implement protocol",
+            "kind": "micro",
+            "section": "C",
+            "dependsOn": [
+              "T0"
+            ],
+            "ownedFiles": [
+              "crates/canicode-protocol/src/lib.rs"
+            ],
+            "readOnlyRefs": [
+              "docs/migration/p1-contract-inventory.json"
+            ],
+            "estPeakContext": 140000,
+            "runWhy": "Implement codecs",
+            "reviewWhy": "Verify invariants",
+            "prompt": "  Preserve source whitespace.\n",
+            "run": {
+              "role": "worker_complex",
+              "source": "workspace",
+              "selection": {
+                "instanceId": "ohmypi",
+                "model": "openai-codex/gpt-6.3-astra",
+                "options": [
+                  {
+                    "id": "thinking",
+                    "value": "xhigh"
+                  }
+                ]
+              },
+              "effort": "xhigh",
+              "freshContext": true
+            },
+            "review": {
+              "role": "reviewer_adversarial",
+              "source": "thread",
+              "selection": {
+                "instanceId": "ohmypi",
+                "model": "openai-codex/gpt-6.3-astra",
+                "options": [
+                  {
+                    "id": "thinking",
+                    "value": "xhigh"
+                  }
+                ]
+              },
+              "effort": "xhigh",
+              "freshContext": true
+            }
+          },
+          {
+            "id": "T0",
+            "displayLabel": "Thread 0",
+            "title": "Freeze contracts",
+            "kind": "contract",
+            "section": "B",
+            "dependsOn": [],
+            "ownedFiles": [
+              "crates/canicode-protocol/src/wire.rs"
+            ],
+            "readOnlyRefs": [],
+            "estPeakContext": 120000,
+            "runWhy": "Freeze base constants",
+            "reviewWhy": "Check wire version",
+            "prompt": "Freeze v2 wire constants.",
+            "run": {
+              "role": "contract_architect",
+              "source": "workspace",
+              "selection": {
+                "instanceId": "ohmypi",
+                "model": "openai-codex/gpt-6.3-astra",
+                "options": [
+                  {
+                    "id": "thinking",
+                    "value": "xhigh"
+                  }
+                ]
+              },
+              "effort": "xhigh",
+              "freshContext": true
+            },
+            "review": {
+              "role": "reviewer_adversarial",
+              "source": "thread",
+              "selection": {
+                "instanceId": "ohmypi",
+                "model": "openai-codex/gpt-6.3-astra",
+                "options": [
+                  {
+                    "id": "thinking",
+                    "value": "xhigh"
+                  }
+                ]
+              },
+              "effort": "xhigh",
+              "freshContext": true
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "T0",
+            "to": "T1"
+          }
+        ],
+        "waves": [
+          [
+            "T0"
+          ],
+          [
+            "T1"
+          ]
+        ],
+        "criticalPath": [
+          "T0",
+          "T1"
+        ],
+        "maxParallelism": 1,
+        "initialFrontier": [
+          "T0"
+        ],
+        "rolesRevision": 1,
+        "policySnapshot": null
+      }
+    }
+  },
+  "checkInput": {
+    "projectId": "contracts",
+    "source": "# Plan\n",
+    "sourceThreadId": "thread-0"
+  },
+  "checkResult": {
+    "graph": null,
+    "diagnostics": [
+      {
+        "code": "fresh",
+        "severity": "error",
+        "line": 1,
+        "column": 1,
+        "threadId": "T0",
+        "field": "reviewFresh",
+        "message": "Review requires a fresh context.",
+        "fix": "Set reviewFresh to true."
+      }
+    ],
+    "bindings": [
+      {
+        "threadId": "T0",
+        "run": {
+          "role": "contract_architect",
+          "source": "workspace",
+          "selection": {
+            "instanceId": "ohmypi",
+            "model": "openai-codex/gpt-6.3-astra",
+            "options": [
+              {
+                "id": "thinking",
+                "value": "xhigh"
+              }
+            ]
+          },
+          "effort": "xhigh",
+          "freshContext": true
+        },
+        "review": {
+          "role": "reviewer_adversarial",
+          "source": "thread",
+          "selection": {
+            "instanceId": "ohmypi",
+            "model": "openai-codex/gpt-6.3-astra",
+            "options": [
+              {
+                "id": "thinking",
+                "value": "xhigh"
+              }
+            ]
+          },
+          "effort": "xhigh",
+          "freshContext": true
+        }
+      }
+    ],
+    "rolesRevision": 1,
+    "policySnapshot": null
+  },
+  "prepareInput": {
+    "projectId": "contracts",
+    "source": "# Plan\n",
+    "requestId": "req-plan-1",
+    "expectedRolesRevision": 1,
+    "expectedPolicySnapshot": null,
+    "expectedBindings": []
+  },
+  "prepareResult": {
+    "plan": null,
+    "diagnostics": []
+  },
+  "deleteInput": {
+    "projectId": "contracts",
+    "planId": "p1"
+  },
+  "deleteResult": {
+    "deleted": true
+  },
+  "setDefaultsInput": {
+    "projectId": "contracts",
+    "expectedRevision": 1,
+    "defaults": [
+      {
+        "role": "contract_architect",
+        "pin": [
+          "ohmypi",
+          "openai-codex/gpt-6.3-astra",
+          "xhigh"
+        ]
+      }
+    ]
+  },
+  "setDefaultsResult": {
+    "rolesRevision": 2,
+    "defaults": [
+      {
+        "role": "contract_architect",
+        "pin": [
+          "ohmypi",
+          "openai-codex/gpt-6.3-astra",
+          "xhigh"
+        ]
+      }
+    ]
+  },
+  "staleError": {
+    "_tag": "ExecutionPlanStaleResolutionError",
+    "reason": "bindings",
+    "detail": "Model catalog changed"
+  }
+}

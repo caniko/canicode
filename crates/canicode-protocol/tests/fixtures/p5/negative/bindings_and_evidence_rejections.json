@@ -1,0 +1,267 @@
+{
+  "invalidOutcomes": [
+    "completed",
+    "failed",
+    "ok",
+    "passed",
+    "running",
+    "unknown"
+  ],
+  "invalidBindings": [
+    {
+      "case": "missingVersion",
+      "payload": {
+        "kind": "interactive"
+      }
+    },
+    {
+      "case": "unsupportedVersion2",
+      "payload": {
+        "version": 2,
+        "kind": "interactive"
+      }
+    },
+    {
+      "case": "unknownKind",
+      "payload": {
+        "version": 1,
+        "kind": "ambient_shared"
+      }
+    },
+    {
+      "case": "interactiveWithExtraField",
+      "payload": {
+        "version": 1,
+        "kind": "interactive",
+        "checkout": "/workspace/example"
+      }
+    },
+    {
+      "case": "scopedWriteEmptyPaths",
+      "payload": {
+        "version": 1,
+        "kind": "scoped_write",
+        "checkout": "/workspace/example",
+        "identity": "0123456789abcdef",
+        "paths": []
+      }
+    },
+    {
+      "case": "scopedWriteTraversalPath",
+      "payload": {
+        "version": 1,
+        "kind": "scoped_write",
+        "checkout": "/workspace/example",
+        "identity": "0123456789abcdef",
+        "paths": [
+          "../outside.rs"
+        ]
+      }
+    },
+    {
+      "case": "checkoutReadOnlyWithPaths",
+      "payload": {
+        "version": 1,
+        "kind": "checkout_read_only",
+        "checkout": "/workspace/example",
+        "identity": "0123456789abcdef",
+        "paths": []
+      }
+    },
+    {
+      "case": "suppliedOnlyWrongProfile",
+      "payload": {
+        "version": 1,
+        "kind": "supplied_only",
+        "profile": "supplied_only.v2",
+        "packetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "case": "suppliedOnlyUppercaseSha256",
+      "payload": {
+        "version": 1,
+        "kind": "supplied_only",
+        "profile": "supplied_only.v1",
+        "packetSha256": "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "case": "suppliedOnlyShortSha256",
+      "payload": {
+        "version": 1,
+        "kind": "supplied_only",
+        "profile": "supplied_only.v1",
+        "packetSha256": "0123456789abcdef"
+      }
+    },
+    {
+      "case": "suppliedOnlyWithCheckout",
+      "payload": {
+        "version": 1,
+        "kind": "supplied_only",
+        "profile": "supplied_only.v1",
+        "packetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "checkout": "/workspace/example"
+      }
+    }
+  ],
+  "invalidRunNodeScopeIds": [
+    "run-1:T1",
+    "run-1/T1",
+    "[\"\",\"T1\"]",
+    "[\"run-1\",\"\"]",
+    "[\"run-1\"]",
+    "[\"run-1\",\"T1\",\"extra\"]",
+    "[\"run-1\", \"T1\"]",
+    "{\"runId\":\"run-1\",\"planThreadId\":\"T1\"}"
+  ],
+  "invalidInvocations": [
+    {
+      "case": "runNodeDelimiterJoinedScopeId",
+      "payload": {
+        "invocationId": "inv-bad-1",
+        "version": 1,
+        "environmentId": "env-1",
+        "projectId": "proj-1",
+        "scopeKind": "run_node",
+        "scopeId": "run-1:T1",
+        "requestId": "req-1",
+        "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "requestedTarget": {
+          "version": 1
+        },
+        "createdAt": "2026-12-26T10:00:00Z"
+      }
+    },
+    {
+      "case": "unsupportedVersion",
+      "payload": {
+        "invocationId": "inv-bad-2",
+        "version": 2,
+        "environmentId": "env-1",
+        "projectId": "proj-1",
+        "scopeKind": "thread",
+        "scopeId": "thread-1",
+        "requestId": "req-1",
+        "requestHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "requestedTarget": {
+          "version": 1
+        },
+        "createdAt": "2026-12-26T10:00:00Z"
+      }
+    }
+  ],
+  "invalidEvidenceRecords": [
+    {
+      "case": "runIdWithoutPlanThreadId",
+      "payload": {
+        "invocationId": "inv-1",
+        "attempt": 1,
+        "version": 1,
+        "runId": "run-1",
+        "planThreadId": null,
+        "childThreadId": null,
+        "binding": null,
+        "boundTarget": null,
+        "observedTarget": null,
+        "packetSha256": null,
+        "state": "pending",
+        "outcome": null,
+        "reason": null,
+        "createdAt": "2026-12-26T10:00:00Z",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "completedAt": null
+      }
+    },
+    {
+      "case": "outcomeWithoutCompletedAt",
+      "payload": {
+        "invocationId": "inv-1",
+        "attempt": 1,
+        "version": 1,
+        "runId": null,
+        "planThreadId": null,
+        "childThreadId": null,
+        "binding": null,
+        "boundTarget": null,
+        "observedTarget": null,
+        "packetSha256": null,
+        "state": "terminal",
+        "outcome": "cancelled",
+        "reason": null,
+        "createdAt": "2026-12-26T10:00:00Z",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "completedAt": null
+      }
+    },
+    {
+      "case": "deniedPreflightWithChildThread",
+      "payload": {
+        "invocationId": "inv-1",
+        "attempt": 1,
+        "version": 1,
+        "runId": null,
+        "planThreadId": null,
+        "childThreadId": "thread-child-1",
+        "binding": null,
+        "boundTarget": null,
+        "observedTarget": null,
+        "packetSha256": null,
+        "state": "terminal",
+        "outcome": "denied_preflight",
+        "reason": "Blocked",
+        "createdAt": "2026-12-26T10:00:00Z",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "completedAt": "2026-12-26T10:00:00Z"
+      }
+    },
+    {
+      "case": "suppliedOnlyMismatchedPacketSha256",
+      "payload": {
+        "invocationId": "inv-1",
+        "attempt": 1,
+        "version": 1,
+        "runId": null,
+        "planThreadId": null,
+        "childThreadId": "thread-child-1",
+        "binding": {
+          "version": 1,
+          "kind": "supplied_only",
+          "profile": "supplied_only.v1",
+          "packetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "boundTarget": null,
+        "observedTarget": null,
+        "packetSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "state": "running",
+        "outcome": null,
+        "reason": null,
+        "createdAt": "2026-12-26T10:00:00Z",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "completedAt": null
+      }
+    },
+    {
+      "case": "attemptZero",
+      "payload": {
+        "invocationId": "inv-1",
+        "attempt": 0,
+        "version": 1,
+        "runId": null,
+        "planThreadId": null,
+        "childThreadId": null,
+        "binding": null,
+        "boundTarget": null,
+        "observedTarget": null,
+        "packetSha256": null,
+        "state": "pending",
+        "outcome": null,
+        "reason": null,
+        "createdAt": "2026-12-26T10:00:00Z",
+        "updatedAt": "2026-12-26T10:00:00Z",
+        "completedAt": null
+      }
+    }
+  ]
+}

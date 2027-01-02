@@ -70,7 +70,7 @@ impl Pack {
         ensure!(s.review.route=="primary" && s.review.effort==EffortLevel::High && s.review.same_model_second_pass && !s.review.external_gate_substitutable && s.review.max_review_passes==1 && s.routing.budget_repair_passes==0 && s.routing.unknown_economics_route=="primary" && s.routing.explicit_ineligible_action=="deny" && s.routing.capability_failure_action=="replace_with_primary" && (0.0..=1.0).contains(&s.routing.minimum_savings_fraction),"unsafe routing");
         ensure!(c.routes.len()==2 && self.binding("primary")?.provider_model_id!=self.binding("budget")?.provider_model_id,"ambiguous routes");
         for b in &c.routes {
-            ensure!(b.provider=="openai" && !b.provider_model_id.trim().is_empty() && b.display_model_id==format!("{}/{}",b.provider,b.provider_model_id) && !b.allowed_tier_classes.contains(&TierClass::Accelerated),"invalid route");
+            ensure!(b.provider=="openai-codex" && !b.provider_model_id.trim().is_empty() && b.display_model_id==format!("{}/{}",b.provider,b.provider_model_id) && !b.allowed_tier_classes.contains(&TierClass::Accelerated),"invalid route");
         }
         ensure!(r.currency=="USD" && r.unit=="USD per 1000000 tokens" && !r.rate_card_id.trim().is_empty(),"invalid rate unit");
         for entry in &r.entries {
@@ -148,21 +148,49 @@ pub struct RouteRequest {
 pub struct Plan {pub driver:&'static str,pub route:String,pub model:String,pub inspection:bool,pub prediction:Option<economics::Comparison>}
 
 // A server restart is an explicit pack boundary. No task observes a partially reloaded manifest.
-pub fn active()->Result<&'static Pack>{
-    static PACK:OnceLock<Pack>=OnceLock::new();
-    if let Some(pack)=PACK.get(){return Ok(pack)}
+static PACK:OnceLock<Pack>=OnceLock::new();
+
+fn configured_pack()->Result<Pack>{
     let root=std::env::var_os("CANICODE_POLICY_PACK").context("pack not configured")?;
-    let pack=Pack::load(Path::new(&root))?;
+    Pack::load(Path::new(&root))
+}
+
+pub fn active()->Result<&'static Pack>{
+    if let Some(pack)=PACK.get(){return Ok(pack)}
+    let pack=configured_pack()?;
     ensure!(pack.document.settings.enabled,"pack disabled");
     let _=PACK.set(pack);
     PACK.get().context("missing snapshot")
 }
 
 pub fn evaluate(request:Value)->Result<Value>{
-    let pack=active()?;
+    let operation=request["operation"].as_str();
+    // Diagnostics can inspect a configured pack before first use, but must never pin it.
+    let preview;
+    let pack=match (PACK.get(),operation) {
+        (Some(pack),_)=>pack,
+        (None,Some("check_commissioning"))=>{
+            preview=configured_pack()?;
+            PACK.get().unwrap_or(&preview)
+        },
+        _=>active()?,
+    };
     let input=&request["input"];
     let state=&request["state"];
-    let result=match request["operation"].as_str(){
+    let result=match operation{
+        Some("check_commissioning")=>{
+            let settings=&pack.document.settings;
+            let primary=pack.route(&RouteRequest{
+                model:None,role:Role::Main,effort:settings.default_effort.clone(),
+                mode:ExecutionModeBinding::Standard,grant:false,isolated_read_only:false,forecast:None,
+            });
+            json!({
+                "enabled":settings.enabled,
+                "routingMode":settings.routing.mode,
+                "models":pack.capabilities.routes.iter().map(|b|&b.display_model_id).collect::<Vec<_>>(),
+                "primaryModel":primary.ok().map(|plan|plan.model),
+            })
+        },
         Some("route")=>{
             let req:RouteRequest=serde_json::from_value(input.clone())?;
             match pack.route(&req){

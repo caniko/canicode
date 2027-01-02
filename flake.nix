@@ -1,5 +1,7 @@
 {
   description = "Canicode: WireGuard-first coding agent workspace";
+  # GPUI 0.3 uses str::trim_prefix, stable since Rust 1.100.
+  inputs.harbor.inputs.rust-overlay.url = "github:oxalica/rust-overlay/7fa794cf6ea35b7d64455be9972fdd967d5748d5";
   inputs.harbor.url = "git+https://github.com/caniko/harbor.git?ref=feat/harbor-monorepo-components&rev=55cb6193437399261944f10afdc0f6f28284b003&submodules=1";
   # The mobile Harbor release lacks Canicode's guardrail, Node, Tauri and
   # Expo helpers. Keep their previous gitlinks as sources, not extra flakes.
@@ -31,7 +33,7 @@
     harbor-android,
     preview-nixpkgs,
   }: let
-    inherit (harbor.inputs) nixpkgs nixpkgs-darwin treefmt-nix git-hooks;
+    inherit (harbor.inputs) nixpkgs treefmt-nix git-hooks;
     inherit (nixpkgs) lib;
     core =
       harbor.lib.core
@@ -57,13 +59,9 @@
           mkReleaseBundle
           ;
       };
-    systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin" "x86_64-darwin"];
+    systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin"];
     perSystem = lib.genAttrs systems (system: let
-      selectedNixpkgs =
-        if system == "x86_64-darwin"
-        then nixpkgs-darwin
-        else nixpkgs;
-      pkgs = import selectedNixpkgs {inherit system;};
+      pkgs = import nixpkgs {inherit system;};
       inherit (pkgs.stdenv.hostPlatform) isLinux;
       inherit
         (rust.mkToolchain {
@@ -136,7 +134,7 @@
       });
       preCommit =
         (import "${git-hooks}/nix" {
-          nixpkgs = selectedNixpkgs;
+          inherit nixpkgs;
           inherit system;
           isFlakes = true;
         }).run {
@@ -146,27 +144,34 @@
             package = treefmt.config.build.wrapper;
           };
         };
+      wiring = import ./nix/packages.nix {
+        inherit pkgs desktopPkgs system self craneLib extraTauriLibraries gstPluginPath gstDmabufFormats androidEnv androidSdk androidSdkArgs nodejs pnpm;
+        harbor =
+          harbor
+          // {
+            lib =
+              harbor.lib
+              // {
+                inherit android rust;
+                javascript = {inherit node;};
+              };
+          };
+      };
       extraChecks = import ./nix/checks.nix {
-        inherit pkgs core;
+        inherit pkgs core craneLib;
+        inherit (wiring) cargoArgs products legacy;
         inherit (harbor.inputs) home-manager;
         canicodeModule = self.homeManagerModules.default;
         src = self.outPath;
-        packages = {inherit (self.packages.${system}) canicode-native canicode-server;};
       };
     in {
-      packages = import ./nix/packages.nix {
-        inherit pkgs desktopPkgs system self craneLib cross extraTauriLibraries gstPluginPath gstDmabufFormats androidEnv androidSdk androidSdkArgs nodejs pnpm;
-        harbor.lib = {
-          inherit android rust;
-          javascript = {inherit node;};
-        };
-      };
+      inherit (wiring) packages;
       devShells = {
         default = core.devShell.mkShell {
           inherit pkgs;
           shells = [rustShell nodeShell];
           packages =
-            [pkgs.jdk17 desktopPkgs.librsvg pkgs.wireguard-tools]
+            [pkgs.jdk21 desktopPkgs.librsvg pkgs.wireguard-tools]
             ++ lib.optional (lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.android-tools) pkgs.android-tools
             ++ lib.optional useAndroidSdk androidSdk.androidsdk;
           mkShellArgs = {

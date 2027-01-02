@@ -12,7 +12,10 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { listProjectThreadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type {
@@ -24,7 +27,7 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import { ThreadGroupId, type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -514,6 +517,102 @@ export const ThreadListV2SettledShelfHeader = memo(function ThreadListV2SettledS
   return <ThreadListV2ShelfHeader {...props} kind="settled" />;
 });
 
+export const ThreadListV2GroupHeader = memo(function ThreadListV2GroupHeader(props: {
+  readonly environmentId: EnvironmentId;
+  readonly groupId: ThreadGroupId;
+  readonly title: string | null;
+  readonly count: number;
+  readonly expanded: boolean;
+  readonly pane?: "screen" | "sidebar";
+  readonly onToggle: () => void;
+}) {
+  const gt = useGT();
+  const sidebarPane = props.pane === "sidebar";
+  const label = props.title ?? gt({ context: "default thread group name" })`Thread group`;
+  const handleMenuAction = ({
+    nativeEvent,
+  }: {
+    readonly nativeEvent: { readonly event: string };
+  }) => {
+    if (nativeEvent.event === "rename") {
+      Dialog.prompt({
+        title: gt`Rename group`,
+        confirmText: gt`Save`,
+        initialValue: props.title ?? "",
+        onConfirm: (entered) => {
+          const trimmed = entered.trim();
+          const nextTitle = trimmed.length > 0 ? trimmed : null;
+          if (nextTitle === (props.title ?? null)) return;
+          void runAtomCommand(appAtomRegistry, orchestrationEnvironment.renameThreadGroup, {
+            environmentId: props.environmentId,
+            input: { groupId: props.groupId, title: nextTitle },
+          });
+        },
+      });
+      return;
+    }
+    if (nativeEvent.event === "ungroup") {
+      void runAtomCommand(appAtomRegistry, orchestrationEnvironment.ungroupThreadGroup, {
+        environmentId: props.environmentId,
+        input: { groupId: props.groupId },
+      });
+    }
+  };
+  return (
+    <Menu
+      actions={[
+        { id: "rename", title: gt`Rename group`, image: "square.and.pencil" },
+        { id: "ungroup", title: gt`Ungroup`, image: "xmark" },
+      ]}
+      onPressAction={handleMenuAction}
+      shouldOpenOnLongPress
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityState={{ expanded: props.expanded }}
+        onPress={props.onToggle}
+        className={cn("mt-2 min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
+        <SymbolView
+          name={props.expanded ? "chevron.down" : "chevron.right"}
+          size={10}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+        />
+        <SymbolView
+          name="folder"
+          size={14}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+        />
+        <Text
+          numberOfLines={1}
+          className={cn(
+            "min-w-0 flex-1 text-xs font-semibold",
+            sidebarPane ? "text-drawer-foreground-secondary" : "text-foreground-secondary",
+          )}
+        >
+          {label}
+        </Text>
+        <Text
+          className={cn(
+            "text-xs tabular-nums",
+            sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted",
+          )}
+        >
+          {props.count}
+        </Text>
+      </Pressable>
+    </Menu>
+  );
+});
+
 export const ThreadListV2ShowMoreRow = memo(function ThreadListV2ShowMoreRow(props: {
   readonly pane?: "screen" | "sidebar";
   readonly hiddenCount: number;
@@ -884,6 +983,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
+  readonly grouped?: boolean;
   readonly wokeAt: string | null;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
@@ -1270,6 +1370,67 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             } satisfies MenuAction,
           ]
         : []),
+      ...(() => {
+        const fallbackTitle = gt({ context: "default thread group name" })`Thread group`;
+        const projectGroups = listProjectThreadGroups(
+          appAtomRegistry.get(environmentThreadShells.threadShellsAtom),
+          thread.environmentId,
+          thread.projectId,
+        );
+        if (thread.group == null) {
+          return [
+            {
+              id: "group",
+              title: gt`Add to group`,
+              image: "folder.badge.plus",
+              subactions: [
+                ...projectGroups.map((group): MenuAction => ({
+                  id: `group:add:${group.groupId}`,
+                  title: group.title ?? fallbackTitle,
+                  image: "folder",
+                })),
+                {
+                  id: "group:new",
+                  title: gt`New group`,
+                  image: "folder.badge.plus",
+                },
+              ],
+            } satisfies MenuAction,
+          ];
+        }
+        const currentGroupId = thread.group.id;
+        return [
+          {
+            id: "group",
+            title: gt({ context: "thread group submenu" })`Group`,
+            image: "folder",
+            subactions: [
+              {
+                id: "group:rename",
+                title: gt`Rename group`,
+                image: "square.and.pencil",
+              },
+              ...projectGroups
+                .filter((group) => group.groupId !== currentGroupId)
+                .map((group): MenuAction => ({
+                  id: `group:add:${group.groupId}`,
+                  title: gt`Move to ${{ group: group.title ?? fallbackTitle }}`,
+                  image: "folder",
+                })),
+              {
+                id: "group:remove",
+                title: gt`Remove from group`,
+                image: "xmark",
+              },
+              {
+                id: "group:ungroup",
+                title: gt`Ungroup`,
+                image: "xmark",
+              },
+            ],
+          } satisfies MenuAction,
+        ];
+      })(),
     ],
     [
       canTurnIntoProject,
@@ -1278,6 +1439,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       props.titleRegenerationSupported,
       thread.latestRun,
       thread.runtime,
+      thread.environmentId,
+      thread.projectId,
+      thread.group,
       isRegeneratingTitle,
     ],
   );
@@ -1435,6 +1599,51 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "rename") handleRename();
       if (nativeEvent.event === "regenerate-title") handleRegenerateTitle();
       if (nativeEvent.event === "turn-into-project") void turnThreadIntoProject(thread);
+      if (nativeEvent.event === "group:new") {
+        void runAtomCommand(appAtomRegistry, orchestrationEnvironment.groupThreads, {
+          environmentId: thread.environmentId,
+          input: { threadIds: [thread.id] },
+        });
+      }
+      if (nativeEvent.event.startsWith("group:add:")) {
+        void runAtomCommand(appAtomRegistry, orchestrationEnvironment.groupThreads, {
+          environmentId: thread.environmentId,
+          input: {
+            threadIds: [thread.id],
+            groupId: ThreadGroupId.make(nativeEvent.event.slice("group:add:".length)),
+          },
+        });
+      }
+      if (nativeEvent.event === "group:rename" && thread.group != null) {
+        const groupId = thread.group.id;
+        const currentTitle = thread.group.title;
+        Dialog.prompt({
+          title: gt`Rename group`,
+          confirmText: gt`Save`,
+          initialValue: currentTitle ?? "",
+          onConfirm: (entered) => {
+            const trimmed = entered.trim();
+            const nextTitle = trimmed.length > 0 ? trimmed : null;
+            if (nextTitle === (currentTitle ?? null)) return;
+            void runAtomCommand(appAtomRegistry, orchestrationEnvironment.renameThreadGroup, {
+              environmentId: thread.environmentId,
+              input: { groupId, title: nextTitle },
+            });
+          },
+        });
+      }
+      if (nativeEvent.event === "group:remove") {
+        void runAtomCommand(appAtomRegistry, threadEnvironment.setGroup, {
+          environmentId: thread.environmentId,
+          input: { threadId: thread.id, group: null },
+        });
+      }
+      if (nativeEvent.event === "group:ungroup" && thread.group != null) {
+        void runAtomCommand(appAtomRegistry, orchestrationEnvironment.ungroupThreadGroup, {
+          environmentId: thread.environmentId,
+          input: { groupId: thread.group.id },
+        });
+      }
       if (nativeEvent.event === "mark-unread") {
         void markThreadUnread({
           environmentId: thread.environmentId,
@@ -1751,7 +1960,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         key={`${thread.environmentId}:${thread.id}`}
         interactionClassName={rowAppearance.interactionClassName}
         interactionOpacity={rowAppearance.interactionOpacity}
-        className={rowAppearance.className}
+        className={cn(rowAppearance.className, props.grouped && "pl-3.5")}
         accessibilityHint={props.preview ? undefined : swipeAccessibilityHint}
         accessibilityLabel={rowAccessibilityLabel}
         accessibilityRole="button"

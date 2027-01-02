@@ -1,0 +1,46 @@
+// Resolve exactly the configurations consumed by the native Android release
+// build and its verification tasks, so the nixpkgs Gradle MITM updater records
+// release plugins/runtime/R8 dependencies without debug, unit-test, or
+// androidTest-only artifacts.
+//
+// Load with an extra --init-script and run the androidReleaseDeps task. See
+// nix/update-android-deps.nix for the Nix entry point.
+
+def releaseConfigurations = [
+  "releaseCompileClasspath",
+  "releaseRuntimeClasspath",
+  "releaseAnnotationProcessorClasspath",
+  "releaseImplementationDependenciesMetadata",
+  "releaseReverseMetadataValues",
+  "kotlinCompilerClasspath",
+  "kotlinCompilerPluginClasspathRelease",
+  "kotlinBuildToolsApiClasspath",
+  "kotlin-extension",
+  "composeMappingProducerClasspath",
+  "releaseLintChecksClasspath",
+  "androidLintTool",
+  "androidJdkImage",
+  "lintChecks",
+  "lintPublish",
+  "coreLibraryDesugaring",
+]
+
+gradle.projectsLoaded {
+  gradle.rootProject.allprojects { project ->
+    project.tasks.register("androidReleaseDeps") {
+      group = "verification"
+      description = "Resolve the canicode Android release dependency closure for lockfile generation"
+      doLast {
+        if (project.path == ":app") {
+          releaseConfigurations.each { name ->
+            def configuration = project.configurations.findByName(name)
+            if (configuration != null && configuration.canBeResolved) {
+              configuration.resolve()
+            }
+          }
+        }
+        project.buildscript.configurations.findAll { it.canBeResolved }.each { it.resolve() }
+      }
+    }
+  }
+}

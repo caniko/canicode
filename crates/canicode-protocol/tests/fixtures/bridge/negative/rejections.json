@@ -1,0 +1,418 @@
+{
+  "closedAuthInputsUnknownFields": [
+    {
+      "kind": "browserSession",
+      "payload": {
+        "credential": "tok-1",
+        "unexpected": true
+      }
+    },
+    {
+      "kind": "tokenExchange",
+      "payload": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "tok-1",
+        "subject_token_type": "urn:t3:params:oauth:token-type:environment-bootstrap",
+        "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "extra": "nope"
+      }
+    },
+    {
+      "kind": "pairingPeerLinkMissingAccess",
+      "payload": {
+        "purpose": "peer-link",
+        "label": "Remote"
+      }
+    },
+    {
+      "kind": "pairingUnknownKey",
+      "payload": {
+        "label": "Remote",
+        "adminBypass": true
+      }
+    },
+    {
+      "kind": "relayDpopUnknownKey",
+      "payload": {
+        "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+        "subject_token": "jwt-1",
+        "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+        "requested_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        "resource": "https://relay.example.test",
+        "scope": "environment:connect",
+        "client_id": "t3-mobile",
+        "rogue": 1
+      }
+    }
+  ],
+  "closedManagedPolicyRejections": [
+    {
+      "schemaVersion": 1,
+      "organization": "Example Org",
+      "futureRestriction": true
+    },
+    {
+      "schemaVersion": 2,
+      "organization": "Example Org"
+    },
+    {
+      "schemaVersion": 1,
+      "organization": "Example Org",
+      "limits": {
+        "updates": {
+          "mode": "auto",
+          "feedUrl": "http://insecure.example.test/feed"
+        }
+      }
+    }
+  ],
+  "closedAdmissionRejections": [
+    {
+      "kind": "paperclipReceiptUnknownField",
+      "payload": {
+        "action": "start",
+        "requestId": "req_1",
+        "extra": true
+      }
+    },
+    {
+      "kind": "paperclipReceiptSendMissingThread",
+      "payload": {
+        "action": "send",
+        "requestId": "req_1"
+      }
+    },
+    {
+      "kind": "paperclipDrainUnknownField",
+      "payload": {
+        "threadId": "thread-1",
+        "admittedRunId": "run-1",
+        "force": true
+      }
+    },
+    {
+      "kind": "paperclipPolicyUnknownField",
+      "payload": {
+        "rootThreadId": "thread-root-1",
+        "projectId": "project-1",
+        "projectUpdatedAt": "2026-04-20T00:00:00.000Z",
+        "workspaceRoot": "/workspace/example",
+        "primary": {
+          "instanceId": "ohmypi",
+          "model": "openai-codex/gpt-6.3-astra"
+        },
+        "rogue": true
+      }
+    }
+  ],
+  "closedAndroidSharePolicyRejections": [
+    {
+      "peerId": "phone-1",
+      "phoneAddress": "10.99.0.12",
+      "proxyAddress": "10.99.0.1",
+      "serverAddress": "10.99.0.2",
+      "origin": "https://phone.example.test",
+      "projectRoot": "/workspace/example",
+      "projectLabel": "Mobile",
+      "model": "Pixel 9",
+      "autoRenew": true
+    },
+    {
+      "peerId": "phone-1",
+      "phoneAddress": "10.99.0.1",
+      "proxyAddress": "10.99.0.1",
+      "serverAddress": "10.99.0.2",
+      "origin": "https://phone.example.test",
+      "projectRoot": "/workspace/example",
+      "projectLabel": "Mobile",
+      "model": "Pixel 9"
+    },
+    {
+      "peerId": "phone-1",
+      "phoneAddress": "127.0.0.1",
+      "proxyAddress": "10.99.0.1",
+      "serverAddress": "10.99.0.2",
+      "origin": "https://phone.example.test",
+      "projectRoot": "/workspace/example",
+      "projectLabel": "Mobile",
+      "model": "Pixel 9"
+    },
+    {
+      "peerId": "phone-1",
+      "phoneAddress": "10.99.0.12",
+      "proxyAddress": "10.99.0.1",
+      "serverAddress": "10.99.0.2",
+      "origin": "https://localhost:8443",
+      "projectRoot": "/workspace/example",
+      "projectLabel": "Mobile",
+      "model": "Pixel 9"
+    },
+    {
+      "peerId": "phone-1",
+      "phoneAddress": "10.99.0.12",
+      "proxyAddress": "10.99.0.1",
+      "serverAddress": "10.99.0.2",
+      "origin": "https://phone.example.test",
+      "projectRoot": "/workspace/example",
+      "projectLabel": "Mobile",
+      "model": "Pixel 9",
+      "sessionDurationSeconds": 59
+    },
+    {
+      "peerId": "phone-1",
+      "phoneAddress": "10.99.0.12",
+      "proxyAddress": "10.99.0.1",
+      "serverAddress": "10.99.0.2",
+      "origin": "https://phone.example.test",
+      "projectRoot": "/workspace/example",
+      "projectLabel": "Mobile",
+      "model": "Pixel 9",
+      "sessionDurationSeconds": 3601
+    }
+  ],
+  "androidShareUnsanitizedReasons": [
+    "Failed reading /etc/passwd",
+    "Host 10.99.0.12 unreachable",
+    "Host fd42:1234::12 unreachable",
+    "Visit https://secret.example.test",
+    "Header bearer abc123",
+    "Path ../secrets/key"
+  ],
+  "orchestrationBrokenKnownEvents": [
+    {
+      "kind": "event",
+      "sequence": 4,
+      "event": {
+        "id": "event-4",
+        "type": "provider-session.detached",
+        "threadId": "thread-1",
+        "occurredAt": "2026-04-20T00:00:00.000Z",
+        "payload": {}
+      }
+    },
+    {
+      "kind": "event",
+      "sequence": 5,
+      "event": {
+        "id": "event-5",
+        "type": "turn-item.updated",
+        "threadId": "thread-1",
+        "occurredAt": "2026-04-20T00:00:00.000Z",
+        "payload": {
+          "id": "item-broken",
+          "type": "system_notice",
+          "threadId": "thread-1",
+          "runId": null,
+          "nodeId": null,
+          "providerThreadId": null,
+          "providerTurnId": null,
+          "nativeItemRef": null,
+          "parentItemId": null,
+          "ordinal": 1,
+          "status": "completed",
+          "title": null,
+          "startedAt": null,
+          "completedAt": null,
+          "updatedAt": "2026-04-20T00:00:00.000Z"
+        }
+      }
+    }
+  ],
+  "serverInternalCommandRejected": {
+    "type": "checkpoint.rollback.fail",
+    "commandId": "forged-rollback-failure",
+    "threadId": "thread-1",
+    "requestId": "rollback-1",
+    "message": "Forged failure."
+  },
+  "unsafeAssetUrls": [
+    {
+      "relativeUrl": "data:text/plain,hello",
+      "expiresAt": 10000
+    },
+    {
+      "relativeUrl": "file:///tmp/document",
+      "expiresAt": 10000
+    },
+    {
+      "relativeUrl": "https://other.example/document",
+      "expiresAt": 10000
+    },
+    {
+      "relativeUrl": "//other.example/document",
+      "expiresAt": 10000
+    },
+    {
+      "relativeUrl": "/api/assets/token/../../../other",
+      "expiresAt": 10000
+    }
+  ],
+  "terminalRangeRejections": {
+    "resizeColsZero": {
+      "threadId": "t1",
+      "terminalId": "term-1",
+      "cols": 0,
+      "rows": 24
+    },
+    "resizeColsTooLarge": {
+      "threadId": "t1",
+      "terminalId": "term-1",
+      "cols": 1001,
+      "rows": 24
+    },
+    "resizeRowsTooLarge": {
+      "threadId": "t1",
+      "terminalId": "term-1",
+      "cols": 80,
+      "rows": 501
+    },
+    "writeEmptyWithoutAbort": {
+      "threadId": "t1",
+      "terminalId": "term-1",
+      "data": ""
+    },
+    "writeAbortWithNonEmptyData": {
+      "threadId": "t1",
+      "terminalId": "term-1",
+      "data": "x",
+      "plainWrite": "abort"
+    }
+  },
+  "composerDraftInvalidRecords": [
+    {
+      "draftKey": "new:draft-1",
+      "kind": "new",
+      "environmentId": "env-a",
+      "threadId": "thread-a",
+      "updatedAtMs": 1000,
+      "originClientId": "client-a",
+      "deletedAtMs": null,
+      "deletedReason": null,
+      "payload": null
+    },
+    {
+      "draftKey": "new:draft-1",
+      "kind": "new",
+      "environmentId": "env-a",
+      "threadId": "thread-a",
+      "updatedAtMs": 1000,
+      "originClientId": "client-a",
+      "deletedAtMs": 1000,
+      "deletedReason": "executed",
+      "payload": {
+        "kind": "new",
+        "newTarget": {
+          "draftId": "draft-1",
+          "threadId": "thread-a",
+          "environmentId": "env-a",
+          "projectId": "proj-a",
+          "createdAt": "2026-12-19T00:00:00.000Z",
+          "envMode": "local",
+          "branch": "main",
+          "worktreePath": null,
+          "startFromOrigin": false
+        },
+        "prompt": "Invalid tombstone with payload",
+        "attachments": []
+      }
+    }
+  ],
+  "executionPlansRejections": {
+    "prepareMissingExplicitNullPolicySnapshot": {
+      "projectId": "contracts",
+      "source": "# Plan\n",
+      "requestId": "r1",
+      "expectedRolesRevision": 0,
+      "expectedBindings": []
+    },
+    "prepareUnknownField": {
+      "projectId": "contracts",
+      "source": "# Plan\n",
+      "requestId": "r1",
+      "expectedRolesRevision": 0,
+      "expectedPolicySnapshot": null,
+      "expectedBindings": [],
+      "extra": true
+    },
+    "listLimitZero": {
+      "projectId": "contracts",
+      "limit": 0
+    },
+    "listLimitTwentySix": {
+      "projectId": "contracts",
+      "limit": 26
+    },
+    "listLimitExplicitNull": {
+      "projectId": "contracts",
+      "limit": null
+    },
+    "setDefaultsReservedRole": {
+      "projectId": "contracts",
+      "expectedRevision": 0,
+      "defaults": [
+        {
+          "role": "constructor",
+          "pin": [
+            "ohmypi",
+            "openai-codex/gpt-6.3-astra",
+            "xhigh"
+          ]
+        }
+      ]
+    },
+    "setDefaultsDuplicateRole": {
+      "projectId": "contracts",
+      "expectedRevision": 0,
+      "defaults": [
+        {
+          "role": "worker_standard",
+          "pin": [
+            "ohmypi",
+            "openai-codex/gpt-6.3-astra",
+            "high"
+          ]
+        },
+        {
+          "role": "worker_standard",
+          "pin": [
+            "ohmypi",
+            "openai-codex/gpt-6.3-astra",
+            "xhigh"
+          ]
+        }
+      ]
+    },
+    "budgetWindowBelowCeiling": {
+      "window": 3,
+      "ceiling": 4,
+      "target": 1,
+      "handoff": 2,
+      "stop": 3
+    },
+    "budgetFractional": {
+      "window": 272000,
+      "ceiling": 258000,
+      "target": 150000.5,
+      "handoff": 180000,
+      "stop": 200000
+    },
+    "commissioningMissingExplicitNull": {
+      "policyPackId": null,
+      "enabled": false,
+      "commissioned": false,
+      "modelSlugMismatches": [],
+      "readOnlyProfile": {
+        "available": false,
+        "model": null,
+        "efforts": [],
+        "reason": "Missing"
+      },
+      "scopedProfile": {
+        "available": false,
+        "model": null,
+        "efforts": [],
+        "reason": "Missing"
+      }
+    }
+  }
+}

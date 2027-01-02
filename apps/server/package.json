@@ -84,7 +84,6 @@
     "@types/yauzl": "^3.4.0",
     "effect-acp": "workspace:*",
     "effect-codex-app-server": "workspace:*",
-    "graphql": "16.14.1",
     "vite-plus": "catalog:"
   },
   "engines": {

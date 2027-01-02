@@ -1752,4 +1752,35 @@ describe("mobile composer drafts", () => {
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
   });
+
+  it("suppresses draft sync notifications while hydrating persisted drafts from disk", async () => {
+    composerDraftFileMocks.setDocument({
+      schemaVersion: 1,
+      drafts: {
+        "environment-1:thread-1": {
+          text: "Stale local draft",
+          attachments: [],
+          syncUpdatedAtMs: 1_000,
+          syncOriginClientId: "mobile:old",
+        },
+      },
+    });
+    vi.resetModules();
+    const fresh = await import("./use-composer-drafts");
+    const freshRegistry = (await import("./atom-registry")).appAtomRegistry;
+    const suppressedStates: boolean[] = [];
+    const unsubscribe = freshRegistry.subscribe(fresh.composerDraftsAtom, () => {
+      suppressedStates.push(fresh.isMobileComposerDraftSyncSuppressed());
+    });
+    try {
+      await fresh.waitForComposerDraftsLoaded();
+    } finally {
+      unsubscribe();
+    }
+
+    expect(suppressedStates).toEqual([true]);
+    expect(
+      freshRegistry.get(fresh.composerDraftsAtom)["environment-1:thread-1"]?.syncUpdatedAtMs,
+    ).toBe(1_000);
+  });
 });

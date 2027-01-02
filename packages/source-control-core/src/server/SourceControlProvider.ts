@@ -86,9 +86,7 @@ export function transportSafeSourceControlErrorValue(value: string): string {
   return safe.slice(0, end);
 }
 
-export function parseSourceControlOwnerRef(
-  headSelector: string,
-): SourceControlRefSelector | undefined {
+function parseSourceControlOwnerRef(headSelector: string): SourceControlRefSelector | undefined {
   const match = /^([^:/\s]+):(.+)$/u.exec(headSelector.trim());
   const owner = match?.[1]?.trim();
   const refName = match?.[2]?.trim();

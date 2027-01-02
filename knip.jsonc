@@ -24,6 +24,7 @@
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         // Standalone release and artifact tools.
+        "apply-web-brand-assets.ts",
         "generate-release-notes.ts",
         "resolve-nightly-release.ts",
         "smoke-cli-archive.ts",
@@ -40,11 +41,20 @@
       ],
       "ignoreDependencies": ["esbuild"],
     },
+    "apps/desktop": {
+      // Rust embeds the preload; the renderer consumes the ambient bridge declaration.
+      "entry": [
+        "src-tauri/js/desktop-bridge.js!",
+        "src-tauri/js/quit-shortcut.js!",
+        "src/desktopBridge.ts",
+      ],
+    },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [
         "src/bin.ts!",
         "src/claude-history-worker.ts!",
+        "src/assets/jxlNormalize.worker.ts!",
         "scripts/cli.ts",
         "scripts/fetch-expo-schema.ts",
         "scripts/probe-claude-fork-local-rollback-replay.ts",
@@ -69,10 +79,13 @@
     },
     "apps/web": {
       // Worktree setup runs warm-dep-cache directly. The boot verifier can be run
-      // against a built web app, and evidence fixtures run under Node.
+      // against a built web app, evidence fixtures run under Node, and Tauri
+      // includes the draft exporter verbatim.
       "entry": [
         "src/epubPreviewMain.tsx!",
+        "src/platform/tauriDraftExport.ts!",
         "public/preview-player.js!",
+        "public/sw.js!",
         "scripts/verify-built-boot.ts",
         "scripts/warm-dep-cache.ts",
         "test/fixtures/**/*.mjs",
@@ -83,16 +96,21 @@
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
     "apps/mobile-nitro": {
+      "entry": ["src/index.tsx!", "scripts/*.ts", "Modules/*/src/index.ts!"],
+      // Only the separate native install has the bin map for the scripts' `nitro-ui` command.
+      "ignoreDependencies": ["nitro-ui-cli"],
       // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
       "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
     },
     "apps/mobile": {
-      // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
+      // Expo loads plugins, native modules and the fingerprint config by string; Metro embeds the browser entry in the native WebView.
       "entry": [
         "index.ts!",
+        "modules/t3-android-share/src/index.ts!",
         "fingerprint.config.js",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
+        "scripts/upload-sourcemaps.mts",
         "src/features/devices/device-stream.browser.ts!",
         "src/features/browser/preview-stream.browser.ts!",
       ],

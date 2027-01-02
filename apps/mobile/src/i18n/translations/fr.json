@@ -85,6 +85,7 @@
   "9549028c19657d3b": "Workflow",
   "f080d6e3b4b5fd44": ["Retirez des pièces jointes pour n’en garder que ", ["max"], " au maximum."],
   "35325225704f953e": "Réessayez ou supprimez la pièce jointe en échec",
+  "d4abb271b3db1c3c": "Cette pièce jointe n’est plus disponible. Joignez à nouveau le fichier.",
   "3b7e9f240a52a34f": "Ce serveur ne prend pas en charge l’envoi d’images.",
   "e2255e49d1938b75": "Ce serveur ne prend pas en charge les pièces jointes.",
   "a8f24103897e078c": ["Vous pouvez joindre jusqu’à ", ["max"], " pièces jointes par message."],
@@ -372,6 +373,7 @@
     ["code"],
     ". N’approuvez que si ce code correspond."
   ],
+  "f2948bbb0221fafa": "Échec de l’envoi de la décision de réinitialisation.",
   "e7a37653f2b87ef6": "Impossible d’éteindre l’appareil",
   "dcf0f00c5d2ac4a2": "Appareils",
   "18457433acb0b0d5": ["Réessayer ", ["host"]],
@@ -641,6 +643,7 @@
   "f2c2d92538d121a6": "Échec",
   "886e14ffa9ebceea": "Envoi à la reconnexion",
   "a71dbfe78544267d": ["Supprimer ", ["title"]],
+  "acceb71163899fef": "Brouillon",
   "f633934087f0e639": "Épinglés",
   "ea787f86d6102a07": "Actifs",
   "0cf13c0cce4c25bc": "Reportés",
@@ -662,6 +665,9 @@
   "1f2a2df3d9d79339": [["section"], " (", ["count"], ")"],
   "d5b0e09ba936e07b": "En cours",
   "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "acd51d0844fecee2": "Thread group",
+  "e383e5fef833243b": "Rename group",
+  "f871bbe3acab5bf4": "Ungroup",
   "9b51a3499fc09585": "Personnalisé…",
   "eaea9892f463184a": "Approbation",
   "6e1d559a3856612e": "Réponse",
@@ -700,6 +706,11 @@
   "a63790d180d14271": "Régénérer le titre",
   "9d28d58651b90271": "Marquer comme non lu",
   "be9c6f9e4e9bd781": "Transformer en projet",
+  "3f6d72fd4277b411": "Add to group",
+  "c2cb29128044e0d2": "New group",
+  "b5897d4d49763bea": "Group",
+  "b4454efeda35347d": ["Move to ", ["group"]],
+  "78b96e6088c4cb45": "Remove from group",
   "b4ed06cfd051c3f4": "Réveiller le fil",
   "3bcac46e6636e88c": [
     [
@@ -772,6 +783,14 @@
   "97be0bc26acbaf9b": "Impossible de déplacer le fil",
   "81e765a9d8205e0d": "Le serveur de cet environnement ne permet pas de réordonner ces fils. Mettez à jour le serveur pour les organiser.",
   "a43197fc01c3931b": "Le fil n’a pas pu être déplacé.",
+  "044159f6b86c3e88": "Could not group threads",
+  "a61f02c6b3981b3d": "The threads could not be grouped.",
+  "f7c294d33e9e2b4a": "Could not rename group",
+  "9467b0a59471c523": "The thread group could not be renamed.",
+  "64e901b82e237cdb": "Could not remove thread from group",
+  "55415b724a662a76": "The thread could not be removed from its group.",
+  "b2e5dad7f313b68e": "Could not ungroup threads",
+  "f83a0cf6346dba4b": "The thread group could not be ungrouped.",
   "2c48d0c6ee3cc9ec": "maintenant",
   "be0b1613de92e6ea": [["count"], " min"],
   "2623428ac6566efa": [["count"], " h"],
@@ -4111,7 +4130,6 @@
   "7fc8f79fcdf6155a": ["↻ +", ["percent"], " % maintenant"],
   "1072a927e7f1d2be": ["↻ +", ["percent"], " % Réinitialisation imminente"],
   "1375fbce39327151": ["↻ +", ["percent"], " % dans ", ["duration"]],
-  "acceb71163899fef": "Brouillon",
   "3c3a60f7ed588826": "Cet enregistrement n’a pas pu être lu. Essayez de réenregistrer.",
   "392ddd7038b5cc2b": "Préparation",
   "357e12a1c75e47a0": ["Enregistrement ", ["time"]],
@@ -7506,8 +7524,6 @@
   "33a1468c910c1c59": "Délai dépassé pour l’obtention du jeton de session T3 Connect.",
   "8d8c6560ae7c6983": "Le jeton de session T3 Connect n’est pas disponible.",
   "5dcd1920bf4390e5": "Connectez-vous à T3 Connect avant de désinscrire un environnement.",
-  "90eecee7de5a621f": "Connectez-vous à T3 Connect avant d’associer T3 Chat.",
-  "165d0f587b040a74": "Connectez-vous à T3 Connect avant de dissocier T3 Chat.",
   "4ab74e5b04bcbbdb": "Connectez-vous à T3 Connect avant de charger les données du relais.",
   "f50c2c167df8c59e": "Impossible de charger les données T3 Connect.",
   "3d04fa76db44a4c8": ["Cette connexion nécessite ", ["scope"], "."],
@@ -7798,29 +7814,6 @@
     ]
   ],
   "12ebc88b678d7a97": "Les tickets de cet hôte ne peuvent pas encore être consultés.",
-  "bee6095ec0820dd2": "Non connecté. Ajoutez votre clé d’API personnelle pour lister ses tickets.",
-  "6c9e9697e0097edd": "Non connecté. Ajoutez votre jeton d’API pour lister ses tickets.",
-  "15054a99a0bf2e22": "L’identifiant enregistré a été refusé.",
-  "d1b3f4aa69283c36": [
-    "Connecté en tant que ",
-    ["account"],
-    " · aucun projet associé pour l’instant. Associez-en un à une équipe Linear pour lister ses tickets."
-  ],
-  "020ad88a80ac8aa5": [
-    "Connecté en tant que ",
-    ["account"],
-    " · aucun projet associé pour l’instant. Associez-en un à un projet Jira pour lister ses tickets."
-  ],
-  "38eeb45ad3f80152": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Connecté en tant que ", ["account"], " · ", ["count"], " projet associé"],
-        "other": ["Connecté en tant que ", ["account"], " · ", ["count"], " projets associés"]
-      }
-    ]
-  ],
   "a338ec1b5745c745": [["count"], " s"],
   "416268289fa2ef0f": [["count"], " min"],
   "87bf9917a9349f91": [["hours"], " h ", ["minutes"], " min"],
@@ -10540,7 +10533,6 @@
   "e04eefc825d3fb91": ["« ", ["name"], " » dépasse la limite de 10 Mo par pièce jointe."],
   "0040c138248ec6f9": "Impossible de lire une image collée.",
   "7e412765fa4a470d": "Une image collée dépasse la limite de 10 Mo par pièce jointe.",
-  "d4abb271b3db1c3c": "Cette pièce jointe n’est plus disponible. Joignez à nouveau le fichier.",
   "e86433b0366d0b28": "Détails",
   "d7bdf02787f3c1b2": [
     "La politique de votre organisation n’autorise pas le fournisseur ",

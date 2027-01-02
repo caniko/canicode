@@ -1,9 +1,8 @@
-mod paperclip;
-
 use anyhow::{Result, bail};
 use canicode_native::{
     ipc,
     pairing::PairingRequest,
+    paperclip_lib,
     process_monitor, tls,
     wg_edge::{self, EdgeLaunchOptions, EdgeOptions, WgEdgeActor},
     wg_route::{self, RouteOptions},
@@ -113,7 +112,7 @@ enum TlsCommand {
 
 async fn run(command: Command) -> Result<ExitCode> {
     match command {
-        Command::PaperclipPolicy { policy } => paperclip::evaluate(&policy)?,
+        Command::PaperclipPolicy { policy } => paperclip_lib::evaluate(&policy)?,
         Command::Ipc { socket } => ipc::run(socket).await?,
         Command::WgAddress { wg } => {
             let (interface, addresses) = wg_edge::discover_wireguard(wg.interface().as_deref())?;

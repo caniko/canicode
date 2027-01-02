@@ -138,8 +138,19 @@ function startsTurn(entry: ProviderReplayEntryType): boolean {
 }
 
 function processStartFrame(command: ChildProcess.Command) {
-  const args = ChildProcess.isStandardCommand(command) ? command.args : [];
-  return { type: "process_start", args: [...args] };
+  const raw = ChildProcess.isStandardCommand(command) ? command.args : [];
+  const args = [...raw];
+  // The POSIX workspace guard wraps Pi as `/bin/sh -c <guard> t3-pi inode:<dev>:<ino> pi ...`;
+  // replay transcripts record the wrapped Pi arguments.
+  if (
+    args[0] === "-c" &&
+    args[2] === "t3-pi" &&
+    typeof args[3] === "string" &&
+    args[3].startsWith("inode:")
+  ) {
+    return { type: "process_start", args: args.slice(5) };
+  }
+  return { type: "process_start", args };
 }
 
 function entryProcess(entry: ProviderReplayEntryType): number {

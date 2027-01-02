@@ -179,6 +179,7 @@ import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as ServerConfigModule from "./config.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ClientSettings from "./clientSettings.ts";
+import * as ComposerDrafts from "./composerDrafts.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
@@ -905,7 +906,9 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
   Workflows.layerDisabled,
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
-  Layer.mock(SecretRequests.SecretRequests)({}),
+  Layer.mock(SecretRequests.SecretRequests)({
+    canixStatus: () => Effect.succeed({ configured: false, environmentLabel: undefined }),
+  }),
   Layer.mock(FeedbackStore.FeedbackStore)({}),
   Layer.mock(OperatorRequests.OperatorRequests)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
@@ -941,6 +944,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
 const layerConfigSources = Layer.mergeAll(
   Keybindings.layer,
   ClientSettings.layer,
+  ComposerDrafts.layer,
   AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
   WorkspacePreviewRevisions.layer,
   ServerSettings.layer.pipe(

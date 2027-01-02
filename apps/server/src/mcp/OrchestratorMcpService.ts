@@ -360,8 +360,12 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 const LISTED_MODEL_LIMIT = 8;
 
+const OMP_NEON = "antigravity/gemini-4-neon";
+const OMP_NEON_ALIAS = /^(?:gemini-)?neon-4$/i;
+
 // Search spellings only. Delegation still requires the advertised slug and wire effort.
 function matchesOmpSearchTerm(model: ServerProviderModel, term: string) {
+  if (model.slug === OMP_NEON && OMP_NEON_ALIAS.test(term)) return true;
   // OMP slugs put the version before the codename (gemini-4-neon, gpt-6.3-astra).
   const shorthand = /^(?:([a-z][a-z0-9]*)-)?([a-z][a-z0-9]*)-(\d+(?:\.\d+)*)$/.exec(term);
   if (shorthand) {
@@ -4142,7 +4146,23 @@ const make = Effect.gen(function* () {
               : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
           const inherited = parent.thread.modelSelection;
           const instanceId = input.target?.providerInstanceId ?? inherited.instanceId;
-          const model = input.target?.model ?? inherited.model;
+          // Resolve before profile and policy checks, keeping the original request for retries.
+          let requestedTarget = input.target;
+          if (
+            environmentId === undefined &&
+            requestedTarget?.model &&
+            OMP_NEON_ALIAS.test(requestedTarget.model)
+          ) {
+            const provider = (yield* loadProviders).find((p) => p.instanceId === instanceId);
+            if (
+              provider?.driver === "ohmypi" &&
+              !advertisedModel(provider, requestedTarget.model) &&
+              provider.models.some((candidate) => candidate.slug === OMP_NEON)
+            ) {
+              requestedTarget = { ...requestedTarget, model: OMP_NEON };
+            }
+          }
+          const model = requestedTarget?.model ?? inherited.model;
           if (
             owner &&
             (!restricted ||
@@ -4474,7 +4494,7 @@ const make = Effect.gen(function* () {
             sink.policy
               .plan(
                 derive.delegatedTaskThread({ commandId }),
-                input.target?.model,
+                requestedTarget?.model,
                 role,
                 effort,
                 !!input.grantRef,
@@ -4503,7 +4523,7 @@ const make = Effect.gen(function* () {
                   model,
                   options: [{ id: "thinking", value: worker.effort }],
                 }
-              : input.target;
+              : requestedTarget;
           const resolveChild = Effect.fn("OrchestratorMcpService.resolveChild")(function* () {
             // The sandbox does not inherit direnv or workspace-defined provider models.
             if (worker)

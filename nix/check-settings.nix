@@ -26,6 +26,17 @@
     canvas = "#111";
     accent = "#adf";
   };
+  stale = {
+    githubStarPromptDismissed = true;
+    effortDisplay = "bars";
+    htmlPreviewWidth = "full";
+    showSkillsInSlashMenu = false;
+    confirmThreadUnpin = false;
+    confirmThreadArchive = false;
+    threadDetailsUsageEnabled = true;
+    voiceMicrophone = "old-device";
+    pullRequestMergeMethodOverrides.demo = "merge";
+  };
   declared = {
     homeDir = "/home/test/profile";
     service.enable = isLinux;
@@ -33,10 +44,15 @@
     settings = {
       defaultTheme = "night";
       projectAutoPullOverrides.demo = false;
+      pullRequestMergeMethod = "squash";
+      idleCompaction = "onReturn";
     };
     clientSettings = {
       wordWrap = true;
       fontSizeCode = 14;
+      confirmQuit = "hold";
+      threadDetailsItems.usage = false;
+      voiceMicrophones = [{kind = "default";}];
     };
     keybindings = [];
     themes = {inherit night;};
@@ -57,7 +73,14 @@
     themes = {inherit night;};
   };
   rejected = themes: !(builtins.tryEval (evaluate {inherit themes;})).success;
+  filtered =
+    (evaluate {
+      settings = stale // {futureOption = true;};
+      clientSettings = stale // {futureOption = true;};
+    }).programs.canicode;
 in
+  assert filtered.settings == {futureOption = true;};
+  assert filtered.clientSettings == {futureOption = true;};
   assert !((evaluate {}).home.activation ? canicodeSettings);
   assert !((evaluate (declared // {enable = false;})).home.activation ? canicodeSettings);
   assert rejected {system = night;};
@@ -73,10 +96,13 @@ in
         ${activate home}
       }
       activate
+      echo '${builtins.toJSON stale}' > "$base/userdata/client-settings.json"
+      activate
       jq -e '.defaultTheme == "night" and (.defaultThemeSetAt | endswith("Z"))' "$settings"
+      jq -e '.pullRequestMergeMethod == "squash" and .idleCompaction == "onReturn"' "$settings"
       jq -e '.accent == "#adf"' "$theme"
-      jq -e '. == {wordWrap:true}' "$base/userdata/client-settings.json"
-      jq -e '. == {fontSizeCode:14}' "$base/desktop-client-settings.json"
+      jq -e '. == {wordWrap:true,threadDetailsItems:{usage:false},voiceMicrophones:[{kind:"default"}]}' "$base/userdata/client-settings.json"
+      jq -e '. == {fontSizeCode:14,confirmQuit:"hold"}' "$base/desktop-client-settings.json"
       jq -e '. == []' "$base/userdata/keybindings.json"
       test ! -L "$theme"
       test "$(stat -c %a "$theme")" = 600
@@ -132,12 +158,16 @@ in
         "$1" "$2" "$3" manifest.json "$5"
       }
       umask 077
-      echo '{"defaultTheme":"grove"}' > "$TMPDIR/private.json"
+      echo '${builtins.toJSON (stale // {defaultTheme = "grove";})}' > "$TMPDIR/private.json"
       ${activate private}
+      jq -e --argjson stale '${builtins.toJSON stale}' 'all(keys[]; . as $key | $stale | has($key) | not)' "$settings"
       stamp=$(jq -er 'select(.defaultTheme == "grove") | .defaultThemeSetAt | select(endswith("Z"))' "$settings")
-      echo '{"defaultTheme":""}' > "$TMPDIR/private.json"
+      jq '.githubStarPromptDismissed = true' "$settings" > "$settings.tmp"
+      mv "$settings.tmp" "$settings"
+      echo '{"defaultTheme":"","githubStarPromptDismissed":false}' > "$TMPDIR/private.json"
       ${activate private}
       jq -e --arg old "$stamp" '.defaultTheme == "" and .defaultThemeSetAt > $old' "$settings"
+      jq -e '.githubStarPromptDismissed == true' "$settings"
       inode=$(stat -c %i "$settings")
       ${activate private}
       test "$(stat -c %i "$settings")" = "$inode"

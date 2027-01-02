@@ -13,6 +13,7 @@ import {
   AuthOrchestrationOperateScope,
   ChatImageAttachment,
   CommandId,
+  ConsumedComposerDraft,
   EnvironmentId,
   MessageId,
   ModelSelection,
@@ -33,6 +34,7 @@ import { msg } from "gt-i18n";
 import { m as mNow } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
 import { discardAttachmentFiles, uploadAttachmentsForSend } from "./composerAttachments.ts";
+import { rebindComposerContextAttachments } from "./composerContextRebind.ts";
 import { environmentShell } from "./environments.ts";
 import { appAtomRegistry } from "./registry.ts";
 import { environmentSession, sessionHasScope } from "./server.ts";
@@ -58,6 +60,8 @@ const QueuedAttachment = Schema.Struct({
   width: Schema.Number,
   height: Schema.Number,
   thumbnailPath: Schema.String,
+  uploadedAttachmentId: Schema.optional(Schema.String),
+  uploadEnvironmentId: Schema.optional(EnvironmentId),
   normalizedUpload: Schema.optional(
     Schema.Struct({
       environmentId: EnvironmentId,
@@ -83,6 +87,8 @@ const QueuedNewChat = Schema.Struct({
   workspaceMode: Schema.Literals(["local", "worktree"]),
   /** The checkout's branch, or a new worktree's base; null takes HEAD. */
   branch: Schema.NullOr(Schema.String),
+  /** Existing worktree path to run in directly without creating a new worktree. */
+  worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
   startFromOrigin: Schema.Boolean,
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   repositories: Schema.optional(Schema.Array(Schema.String)),
@@ -90,8 +96,8 @@ const QueuedNewChat = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   /** Context chips the first message carries, such as the pull request it is about. */
   context: Schema.optional(OrchestrationMessageContext),
+  consumedDraft: Schema.optional(ConsumedComposerDraft),
   createdAt: Schema.String,
-  /** Why the server refused it; it then waits for Retry or Delete. */
   failure: Schema.optional(Schema.String),
 });
 export type QueuedNewChat = typeof QueuedNewChat.Type;
@@ -304,7 +310,12 @@ async function deliver(chat: QueuedNewChat) {
     }
     const workspace = await pullRequestWorkspace(chat);
     if (workspace === null) return;
-    const isWorktree = workspace.workspaceMode === "worktree";
+    const isWorktree = workspace.workspaceMode === "worktree" && workspace.worktreePath === null;
+    const context = rebindComposerContextAttachments(
+      chat.context,
+      chat.attachments,
+      uploaded.references,
+    );
     const result = await runAtomCommand(
       appAtomRegistry,
       threadEnvironment.startTurn,
@@ -319,10 +330,10 @@ async function deliver(chat: QueuedNewChat) {
             role: "user",
             text: restoreAttachmentOnlyBootstrapPrompt(chat.text, uploaded.references.length > 0),
             attachments: uploaded.references,
-            ...(chat.context ? { context: chat.context } : {}),
+            ...(context !== undefined ? { context } : {}),
           },
-          modelSelection: chat.modelSelection,
           titleSeed: chat.title,
+          ...(chat.consumedDraft !== undefined ? { consumedDraft: chat.consumedDraft } : {}),
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
           bootstrap: {
@@ -383,8 +394,14 @@ function retryOrFail(chat: QueuedNewChat, cause: Cause.Cause<unknown>, fallback:
  * head, as apps/mobile's outbox prepares it; null when that failed and the chat was settled.
  */
 async function pullRequestWorkspace(chat: QueuedNewChat) {
-  if (chat.pullRequestReference === undefined)
-    return { workspaceMode: chat.workspaceMode, branch: chat.branch, worktreePath: null };
+  if (chat.pullRequestReference === undefined) {
+    const existingWorktreePath = chat.worktreePath ?? null;
+    return {
+      workspaceMode: existingWorktreePath !== null ? ("local" as const) : chat.workspaceMode,
+      branch: chat.branch,
+      worktreePath: existingWorktreePath,
+    };
+  }
   const checkout = await runAtomCommand(
     appAtomRegistry,
     gitEnvironment.preparePullRequestThread,

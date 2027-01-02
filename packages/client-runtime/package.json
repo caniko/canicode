@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"
@@ -315,6 +319,10 @@
       "types": "./src/state/entities.ts",
       "default": "./src/state/entities.ts"
     },
+    "./state/execution-plans": {
+      "types": "./src/state/executionPlans.ts",
+      "default": "./src/state/executionPlans.ts"
+    },
     "./state/filesystem": {
       "types": "./src/state/filesystem.ts",
       "default": "./src/state/filesystem.ts"
@@ -543,6 +551,10 @@
       "types": "./src/state/threadOrder.ts",
       "default": "./src/state/threadOrder.ts"
     },
+    "./state/thread-groups": {
+      "types": "./src/state/threadGroups.ts",
+      "default": "./src/state/threadGroups.ts"
+    },
     "./state/thread-relationships": {
       "types": "./src/state/threadRelationships.ts",
       "default": "./src/state/threadRelationships.ts"
@@ -574,6 +586,10 @@
     "./state/composer-dispatch": {
       "types": "./src/state/composerDispatch.ts",
       "default": "./src/state/composerDispatch.ts"
+    },
+    "./state/composer-draft-sync": {
+      "types": "./src/state/composerDraftSync.ts",
+      "default": "./src/state/composerDraftSync.ts"
     },
     "./state/context-window": {
       "types": "./src/state/contextWindow.ts",

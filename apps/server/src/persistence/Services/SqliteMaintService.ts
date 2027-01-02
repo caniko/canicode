@@ -10,7 +10,7 @@ import type { CanicodeNativeClient } from "../../native/CanicodeNativeClient.ts"
 import { EVENT_LOG_PRUNED_THROUGH } from "../OrchestrationEventStore.ts";
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "../../orchestration-v2/ProjectionStore.ts";
 import { reclaimSqlitePages } from "../reclaimSqlitePages.ts";
-import recipe from "./hard-delete-thread.json" with { type: "json" };
+import recipe from "../../../../../native/canicode-native/src/hard-delete-thread.json" with { type: "json" };
 
 export class SqliteMaintError extends Schema.TaggedError<SqliteMaintError>()("SqliteMaintError", {
   operation: Schema.Literals(["hard-delete", "maintain"]),

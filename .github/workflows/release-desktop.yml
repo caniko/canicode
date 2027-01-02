@@ -1,0 +1,163 @@
+name: Build Canicode native desktop
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      sign:
+        type: boolean
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable desktop and server version (major.minor.patch)
+        type: string
+        required: true
+      sign:
+        description: Sign on the protected default branch and notarize any Apple Silicon build
+        type: boolean
+        default: false
+      include_macos:
+        description: Include the Apple Silicon app and DMG in this rehearsal
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_VERSION: ${{ inputs.version }}
+
+jobs:
+  build:
+    name: Native desktop (${{ matrix.target }})
+    runs-on: ${{ matrix.target == 'aarch64-apple-darwin' && 'macos-15' || matrix.target == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.include_macos
+            && '["x86_64-unknown-linux-gnu","aarch64-linux"]'
+            || '["x86_64-unknown-linux-gnu","aarch64-linux","aarch64-apple-darwin"]') }}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check native host, version and locked GPUI Kit
+        run: |
+          case "$(uname -sm):$TARGET" in
+            'Darwin arm64:aarch64-apple-darwin'|'Linux x86_64:x86_64-unknown-linux-gnu'|'Linux aarch64:aarch64-linux') ;;
+            *) exit 1 ;;
+          esac
+          APP_VERSION=${APP_VERSION#v}
+          [[ $APP_VERSION =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          awk '/^name = "gpui-kit"$/ { getline; if ($0 != "version = \"1.1.0\"") exit 1; found++ }
+               END { if (found != 1) exit 1 }' Cargo.lock
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+        if: matrix.target == 'aarch64-linux'
+      - name: Build native ARM Nix closure
+        if: matrix.target == 'aarch64-linux'
+        run: bash packaging/desktop/linux/package-linux.sh nix
+      - name: Install Linux build and packaging tools
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config protobuf-compiler libssl-dev libfontconfig-dev \
+            libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libvulkan-dev \
+            libwayland-dev libgtk-3-dev libayatana-appindicator3-dev libasound2-dev libdbus-1-dev \
+            rpm squashfs-tools desktop-file-utils libarchive-tools 7zip
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: command -v protoc || brew install protobuf
+      - name: Compile the release binaries
+        if: matrix.target != 'aarch64-linux'
+        run: |
+          toolchain=1.100.1-$TARGET
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo "+$toolchain" tree --locked --target "$TARGET" -p canicode-gpui --depth 1 --prefix none | grep -Fx 'gpui-kit v1.1.0'
+          cargo "+$toolchain" build --locked --release --target "$TARGET" \
+            -p canicode-gpui -p canicode-native -p canicode-server \
+            --bin canicode-gpui --bin canicode-native --bin canicode
+          "target/$TARGET/release/canicode" --version | awk -v v="$APP_VERSION" 'END { exit ($NF != v && $NF != "v" v) }'
+      - name: Package Linux installers
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: bash packaging/desktop/linux/package-linux.sh
+      - name: Package unsigned app and disk image
+        if: runner.os == 'macOS'
+        run: bash packaging/desktop/macos/build-dmg.sh
+      - name: Scan native installer payloads
+        if: matrix.target != 'aarch64-linux'
+        run: bash scripts/guardrails/check-zero-node.sh --artifact release-desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-desktop-${{ matrix.target }}-unsigned
+          path: release-desktop/
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS' && inputs.sign
+        with:
+          name: macos-signing-inputs
+          path: |
+            target/aarch64-apple-darwin/release/canicode-gpui
+            target/aarch64-apple-darwin/release/canicode-native
+            target/aarch64-apple-darwin/release/canicode
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-linux:
+    needs: build
+    if: inputs.sign
+    uses: ./.github/workflows/sign-archives.yml
+    with:
+      kind: linux
+
+  sign-macos:
+    needs: build
+    if: >-
+      inputs.sign && github.ref_protected &&
+      ((github.event_name == 'workflow_dispatch' && inputs.include_macos && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+       (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    environment: desktop-signing
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-signing-inputs
+          path: target/aarch64-apple-darwin/release
+      - name: Sign and notarize without executing the downloaded binaries
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.CANICODE_APPLE_TEAM_ID }}
+        run: |
+          APP_VERSION=${APP_VERSION#v} bash packaging/desktop/macos/build-dmg.sh sign
+          bash scripts/guardrails/check-zero-node.sh --artifact release-desktop
+          cd release-desktop
+          shasum -a 256 -- *.app.zip *.dmg > SHA256SUMS-macos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-desktop-aarch64-apple-darwin-notarized
+          path: release-desktop/
+          if-no-files-found: error
+          compression-level: 0

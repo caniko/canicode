@@ -56,12 +56,14 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     : undefined;
   const localAttachment =
     draftAttachment && isFileBackedComposerAttachment(draftAttachment) ? draftAttachment : null;
+  const resolvedEnvironmentId = draftAttachment?.uploadEnvironmentId ?? environmentId;
+  const resolvedAttachmentId = draftAttachment?.uploadedAttachmentId ?? params.attachmentId;
   const document = useAttachmentDocument({
     name: params.name,
     mimeType: params.mimeType,
     sizeBytes,
-    attachmentId: params.attachmentId,
-    environmentId,
+    attachmentId: resolvedAttachmentId,
+    environmentId: resolvedEnvironmentId,
     attachment: localAttachment,
   });
   const [nativeOpen, setNativeOpen] = useState(false);
@@ -85,7 +87,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     const kind = nativeKind ?? "document";
     const base = { kind, name: params.name, mimeType: params.mimeType };
     if (localAttachment) return { ...base, attachment: localAttachment };
-    if (environmentId) return { ...base, environmentId, resource };
+    if (resolvedEnvironmentId) return { ...base, environmentId: resolvedEnvironmentId, resource };
     return uri ? { ...base, uri } : null;
   })();
   const handleNativeOpenError = (error: unknown) => {
@@ -226,8 +228,8 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
       : draftKey
         ? gt`Draft attachment`
         : gt`Attachment`;
-  const refresh = useRefreshAssetUrl(environmentId, resource);
-  const capabilities = useEnvironmentServerConfig(environmentId)?.environment.capabilities;
+  const refresh = useRefreshAssetUrl(resolvedEnvironmentId, resource);
+  const capabilities = useEnvironmentServerConfig(resolvedEnvironmentId)?.environment.capabilities;
 
   if (document.kind === "archive" && isZipFile(params) && !document.error) {
     const threadDraftKey =
@@ -242,7 +244,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         uri={uri}
         isLocal={localAttachment !== null}
         refresh={refresh}
-        environmentId={environmentId}
+        environmentId={resolvedEnvironmentId}
         // Entries go to the thread's chat composer, also from a question-answer draft.
         draftKey={threadDraftKey ?? draftKey}
         maxAttachmentBytes={
@@ -262,7 +264,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
       <AttachmentDocumentBody
         document={document}
         name={params.name}
-        environmentId={environmentId}
+        environmentId={resolvedEnvironmentId}
         htmlRender={params.htmlRender === "1"}
         nativeViewer={nativeViewer}
         nativeError={nativeError}

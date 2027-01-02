@@ -572,8 +572,9 @@ function isResourceComponent(value: string): boolean {
     const raw = decodeURIComponent(value);
     return (
       raw.trim() === raw &&
-      encodeURIComponent(raw).replace(/[!'()*]/g, (char) =>
-        `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+      encodeURIComponent(raw).replace(
+        /[!'()*]/g,
+        (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
       ) === value
     );
   } catch (error) {
@@ -585,13 +586,11 @@ function isResourceComponent(value: string): boolean {
 /** Explicit overrides for mobile-target v1. Fragpipe resolves mobile.toml and platform defaults. */
 export const DeviceSelection = Schema.Struct({
   policy: Schema.Literal("fragpipe"),
-  target: Schema.optionalKey(
-    Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"]),
-  ),
-  transport: Schema.optionalKey(
+  target: Schema.optional(Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"])),
+  transport: Schema.optional(
     Schema.Literals(["auto", "usb", "wifi", "emulator", "worker", "x86sim"]),
   ),
-  serial: Schema.optionalKey(SelectionText),
+  serial: Schema.optional(TrimmedNonEmptyString),
   preferSerials: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isPattern(/^\S(?:[\s\S]*\S)?$/u))).check(
       Schema.makeFilter(
@@ -700,7 +699,11 @@ export const DeviceMobileCommand = Schema.Union([
   Schema.Struct({
     platform: DevicePlatform,
     capability: Schema.Literal("mobile.status"),
-    argv: Schema.Tuple([Schema.Literal("mobile"), Schema.Literal("status"), Schema.Literal("--json")]),
+    argv: Schema.Tuple([
+      Schema.Literal("mobile"),
+      Schema.Literal("status"),
+      Schema.Literal("--json"),
+    ]),
   }),
   Schema.Struct({
     platform: DevicePlatform,

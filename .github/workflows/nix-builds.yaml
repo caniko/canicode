@@ -21,7 +21,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ matrix.runner }}
     name: build (${{ matrix.installable }})
-    timeout-minutes: 30
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -36,14 +36,23 @@ jobs:
           - installable: ".#checks.aarch64-darwin.formatting"
             system: "aarch64-darwin"
             runner: "macos-15"
-          - installable: ".#checks.x86_64-darwin.formatting"
-            system: "x86_64-darwin"
-            runner: "macos-15-intel"
+          - installable: ".#checks.x86_64-linux.evals-offline"
+            system: "x86_64-linux"
+            runner: "ubuntu-24.04"
+          - installable: ".#checks.x86_64-linux.zero-node"
+            system: "x86_64-linux"
+            runner: "ubuntu-24.04"
+          - installable: ".#checks.aarch64-linux.zero-node"
+            system: "aarch64-linux"
+            runner: "ubuntu-24.04-arm"
+          - installable: ".#checks.aarch64-darwin.zero-node"
+            system: "aarch64-darwin"
+            runner: "macos-15"
     env:
       NIX_CONFIG: "experimental-features = nix-command flakes"
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Nix
         uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
@@ -104,7 +113,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false

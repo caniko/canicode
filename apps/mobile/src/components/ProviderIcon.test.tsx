@@ -46,7 +46,9 @@ it("renders bounded inline SVG overlay icons and falls back for invalid sources"
     `data:text/html;base64,PHN2Zy8+`,
     `data:image/svg+xml;base64,${"a".repeat(ACP_REGISTRY_ICON_MAX_LENGTH)}`,
   ]) {
-    const icon = renderToStaticMarkup(<ProviderIcon provider="acpRegistry" iconDataUrl={invalid} />);
+    const icon = renderToStaticMarkup(
+      <ProviderIcon provider="acpRegistry" iconDataUrl={invalid} />,
+    );
     expect(icon).toContain("<svg>");
     expect(icon).not.toContain("data-image-uri");
   }

@@ -23,6 +23,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -33,9 +34,11 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
+import { checkDatabaseHistory } from "./cloud/servicePreflight.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
 import { ActiveEdge } from "./native/NativeRuntimeConfig.ts";
+import { resolveBaseDir } from "./os-jank.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -392,19 +395,67 @@ export const openStartupBrowser = Effect.gen(function* () {
   yield* runStartupPhase("browser.open", maybeOpenBrowser(target));
 });
 
+// Run before constructing the server layer: its dependencies open the writer and migrate.
+export const prepareServerStartup = Effect.fn("serverRuntimeStartup.prepareServerStartup")(
+  function* (config: ServerConfig.ServerConfig["Service"]) {
+    const history = checkDatabaseHistory(config.dbPath);
+    if (history.kind !== "accepted") {
+      yield* Console.error(history.message);
+      return history.exitCode;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* resolveBaseDir(config.baseDir, { claim: true });
+    yield* fs.makeDirectory(config.cwd, { recursive: true });
+    yield* ServerConfig.ensureServerDirectories(config);
+    yield* fs.makeDirectory(path.dirname(config.serverTracePath), { recursive: true });
+    return 0;
+  },
+);
+
 interface StartupOptions {
   readonly activate?: Effect.Effect<void>;
   readonly awaitAuxiliaryParked?: Effect.Effect<void>;
   readonly abort?: (error: ServerRuntimeStartupError) => Effect.Effect<void>;
 }
 
+interface WorkerStartup<RelayContext> {
+  readonly startRelay: Effect.Effect<void, never, RelayContext>;
+  readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
+}
+
+export const runOrderedV2StartupPhases = Effect.fn(
+  "serverRuntimeStartup.runOrderedV2StartupPhases",
+)(function* <RelayContext>(input: WorkerStartup<RelayContext>) {
+  const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
+  const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* runStartupPhase(
+    "orchestration-v2.legacy-v1.import-shells",
+    importer.reconcileShells.pipe(
+      Effect.tap((summary) =>
+        summary.importedThreadCount === 0
+          ? Effect.void
+          : Effect.logInfo("Imported legacy v1 thread shells", summary),
+      ),
+    ),
+  );
+  // Provider recovery drains the Node outbox before delegated tasks can enqueue new work.
+  const recovery = yield* runStartupPhase(
+    "orchestration-v2.recovery",
+    providerRuntimeRecovery.recover,
+  );
+  yield* runStartupPhase(
+    "orchestration-v2.delegated-tasks.recover",
+    orchestrator.recoverDelegatedTasks,
+  );
+  yield* runStartupPhase("orchestration-v2.effect-worker.start", startEffectWorkerWithRelay(input));
+  return recovery;
+});
+
 const startEffectWorkerWithRelay = Effect.fn("ServerRuntimeStartup.startEffectWorkerWithRelay")(
-  function* <WorkerContext, RelayContext>(input: {
-    readonly runWorker: Effect.Effect<void, never, WorkerContext>;
-    readonly startRelay: Effect.Effect<void, never, RelayContext>;
-    readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
-  }) {
-    const workerFiber = yield* forkParkedFiber(input.runWorker);
+  function* <RelayContext>(input: WorkerStartup<RelayContext>) {
+    const workerFiber = yield* forkParkedFiber(EffectWorker.runDaemon);
     yield* Ref.set(input.workerFiberRef, workerFiber);
     yield* input.startRelay.pipe(
       Effect.onExit((exit) => {
@@ -423,43 +474,11 @@ const startEffectWorkerWithRelay = Effect.fn("ServerRuntimeStartup.startEffectWo
   },
 );
 
-const runOrderedV2StartupPhases = Effect.fn("serverRuntimeStartup.runOrderedV2StartupPhases")(
-  function* <
-    Import,
-    Recovery,
-    Bootstrap,
-    ImportError,
-    RecoveryError,
-    DelegationError,
-    WorkerError,
-    BootstrapError,
-    ImportContext,
-    RecoveryContext,
-    DelegationContext,
-    WorkerContext,
-    BootstrapContext,
-  >(input: {
-    readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
-    readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
-    readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
-    readonly startEffectWorker: Effect.Effect<void, WorkerError, WorkerContext>;
-    readonly autoBootstrap: Effect.Effect<Bootstrap, BootstrapError, BootstrapContext>;
-  }) {
-    yield* input.importLegacyShells;
-    const recovery = yield* input.recover;
-    yield* input.recoverDelegatedTasks;
-    yield* input.startEffectWorker;
-    const bootstrap = yield* input.autoBootstrap;
-    return { recovery, bootstrap } as const;
-  },
-);
-
 const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: StartupOptions) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const keybindings = yield* Keybindings.Keybindings;
   const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
-  const orchestrator = yield* Orchestrator.OrchestratorV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
@@ -545,40 +564,18 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         },
       });
     }
-    const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
-      importLegacyShells: runStartupPhase(
-        "orchestration-v2.legacy-v1.import-shells",
-        legacyV1ThreadImporter.reconcileShells.pipe(
-          Effect.tap((summary) =>
-            summary.importedThreadCount === 0
-              ? Effect.void
-              : Effect.logInfo("Imported legacy v1 thread shells", summary),
-          ),
-        ),
-      ),
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
-      ),
-      startEffectWorker: runStartupPhase(
-        "orchestration-v2.effect-worker.start",
-        startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
-          startRelay: agentAwarenessRelay.start(),
-          workerFiberRef: effectWorkerFiber,
-        }),
-      ),
-      autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
-        ? runStartupPhase(
-            "welcome.autobootstrap",
-            resolveAutoBootstrapWelcomeTargets.pipe(
-              Effect.provideService(SecureRandom.SecureRandom, random),
-            ),
-          )
-        : Effect.succeed({})
-      ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
+    const recovery = yield* runOrderedV2StartupPhases({
+      startRelay: agentAwarenessRelay.start(),
+      workerFiberRef: effectWorkerFiber,
     });
+    const bootstrapTargets: AutoBootstrapWelcomeTargets = serverConfig.autoBootstrapProjectFromCwd
+      ? yield* runStartupPhase(
+          "welcome.autobootstrap",
+          resolveAutoBootstrapWelcomeTargets.pipe(
+            Effect.provideService(SecureRandom.SecureRandom, random),
+          ),
+        )
+      : {};
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.

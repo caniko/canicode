@@ -62,21 +62,25 @@ function link(
 }
 
 describe("applyThreadPullRequestLinkUpdate", () => {
-  it("folds a TanStack Source companion link into its pull request", () => {
-    const source = (repository: string) =>
-      link(49038, {
-        host: "source.tanstack.com",
-        repository,
-        url: `https://source.tanstack.com/@${repository}/pull/49038`,
-      });
-    const companion = source("pingdotgg/t3code.private");
-    expect(threadPullRequestKeysEqual(companion, source("pingdotgg/t3code"))).toBe(true);
-    const updated = { ...source("pingdotgg/t3code"), snapshot: snapshot() };
+  it("folds alternate spellings of a repository without merging a different repository", () => {
+    const original = link(2);
+    const alternate = link(2, {
+      repository: "PingDotGG/T3Code",
+      url: "https://github.com/PingDotGG/T3Code/pull/2",
+    });
+    const other = link(2, {
+      repository: "pingdotgg/t3code.private",
+      url: "https://github.com/pingdotgg/t3code.private/pull/2",
+    });
+    expect(threadPullRequestKeysEqual(alternate, original)).toBe(true);
+    expect(threadPullRequestKeysEqual(other, original)).toBe(false);
+    const updated = { ...original, snapshot: snapshot() };
     const thread = {
-      pullRequests: [link(1), companion, source("pingdotgg/t3code")],
+      pullRequests: [link(1), other, alternate, original],
     } as unknown as Parameters<typeof applyThreadPullRequestLinkUpdate>[0];
     expect(applyThreadPullRequestLinkUpdate(thread, updated).pullRequests).toEqual([
       link(1),
+      other,
       updated,
     ]);
   });

@@ -49,6 +49,7 @@ import { resolveAndroidNavigationStyle } from "./state/preferences.logic.ts";
 import { appAtomRegistry } from "./state/registry.ts";
 import { workspaceConnections } from "./state/threadList.ts";
 import { startThreadOutbox } from "./state/threadOutbox.ts";
+import { startComposerDraftSync } from "./state/composerDraftSync.ts";
 import { t3Platform } from "./platform/native.ts";
 import { androidSymbolIcons } from "./ui/icons/androidSymbols.ts";
 import { buildAndroidChromeConfigJson, useTheme } from "./ui/theme.ts";
@@ -158,11 +159,13 @@ export function App() {
     const stopShares = installIncomingShareRuntime();
     const stopResetPrompts = installResetPrompts();
     const stopSplitSync = subscribeTabSplitLayout(syncComposeTabVisibility);
+    const stopDraftSync = startComposerDraftSync();
     return () => {
       stopShortcuts();
       stopResetPrompts();
       stopShares();
       stopSplitSync();
+      stopDraftSync();
     };
   }, []);
 

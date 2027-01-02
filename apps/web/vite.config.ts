@@ -407,6 +407,8 @@ export default defineConfig(({ command, mode }) => {
       },
     },
     assetsInclude: ["**/*.wasm"],
+    // WebKitGTK cannot parse native `using` in unbundled Tauri development modules.
+    ...(command === "serve" && mode !== "test" ? { oxc: { target: "es2022" } } : {}),
     plugins: [
       bootstrapTitlePlugin(),
       devCompressionPlugin(),

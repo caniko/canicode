@@ -34,6 +34,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as AutopilotStore from "./AutopilotStore.ts";
 
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
+import * as DeleteGuards from "../persistence/Services/DeleteGuards.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
@@ -859,6 +860,26 @@ const layerBase: Layer.Layer<
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
+          const deletingThreadIds = Array.from(
+            new Set(
+              input.events.flatMap((event) =>
+                event.type === "thread.deleted" ? [event.threadId] : [],
+              ),
+            ),
+          );
+          if (deletingThreadIds.length > 0) {
+            const existing = yield* commandReceipts.getByCommandId(input.commandId);
+            if (Option.isSome(existing)) {
+              const stored = yield* existingCommandResult(input.commandId);
+              return { ...stored, committed: false as const, cancelledEffectIds: [] };
+            }
+            const closureIds = yield* DeleteGuards.threadDeletionClosure(sql, deletingThreadIds);
+            if (yield* DeleteGuards.hasProtectedThreadP5Rows(sql, closureIds)) {
+              return yield* Effect.fail(
+                "Thread deletion is blocked by protected execution evidence.",
+              );
+            }
+          }
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,
@@ -1100,6 +1121,31 @@ const layerBase: Layer.Layer<
       input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0],
       requireNew = false,
     ) {
+      if (input.event.type === "project.deleted") {
+        const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
+        if (Option.isSome(existing)) {
+          if (requireNew) return yield* Effect.fail("Project batch command ID already used.");
+          return { receipt: existing.value, event: undefined };
+        }
+        const projectThreads = yield* sql<{ readonly threadId: string }>`
+          SELECT thread_id AS "threadId" FROM orchestration_v2_projection_threads
+          WHERE project_id = ${input.projectId}
+        `;
+        const threadIds = yield* DeleteGuards.threadDeletionClosure(
+          sql,
+          projectThreads.map((row) => row.threadId),
+        );
+        const projectProtected = yield* DeleteGuards.hasProtectedProjectP5Rows(
+          sql,
+          input.projectId,
+        );
+        const threadProtected = yield* DeleteGuards.hasProtectedThreadP5Rows(sql, threadIds);
+        if (projectProtected || threadProtected) {
+          return yield* Effect.fail(
+            "Project deletion is blocked by protected execution plans or runs.",
+          );
+        }
+      }
       const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
         commandId: input.commandId,
         projectId: input.projectId,

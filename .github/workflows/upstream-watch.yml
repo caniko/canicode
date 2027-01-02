@@ -29,11 +29,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version-file: package.json
-          package-manager-cache: false
       - name: Restore last successful checkpoint
+        id: restore
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -62,8 +59,31 @@ jobs:
             fi
             rm -rf -- "$stage" && mkdir -p -- "$stage" "$(dirname "$prior")" || return 1
             gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$stage" || return 1
-            if jq -e '.scanComplete == true and .schemaVersion == 1 and
-              (.refCursors | type == "object") and (.ghsaCursors | type == "object")' \
+            if jq -se '
+              def repo: test("\\A[\\w.-]+/[\\w.-]+\\z");
+              def refs:
+                type == "object" and all(to_entries[];
+                  (.key | test("\\A[^\\x00-\\x1f\\x7f]+\\z")) and
+                  (.value | type == "object" and
+                    (.tip | type == "string" and test("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z")) and
+                    (.status == "active" or .status == "deleted" or .status == "rewritten")));
+              def timestamp:
+                type == "string" and
+                test("\\A(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z\\z") and
+                (.[:19] + "Z" | . == (fromdateiso8601 | todateiso8601));
+              def ghsa:
+                type == "object" and has("latestUpdatedAt") and
+                ((has("historyComplete") | not) or (.historyComplete | type == "boolean")) and
+                (.seenIds | type == "array" and all(.[];
+                  type == "string" and test("\\AGHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\\z"; "i"))) and
+                (if .latestUpdatedAt == null then .seenIds == [] else .latestUpdatedAt | timestamp end);
+              length == 1 and (.[0] |
+                .scanComplete == true and .schemaVersion == 1 and
+                (.policyVersion == 1 or .policyVersion == 2) and
+                ((has("errors") | not) or .errors == []) and
+                (.refCursors | type == "object") and
+                (.policyVersion == 1 or (.refCursors | all(to_entries[]; (.key | repo) and (.value | refs)))) and
+                (.ghsaCursors | type == "object" and all(to_entries[]; (.key | repo) and (.value | ghsa))))' \
               "$stage/upstream-watch-candidates.json" >/dev/null; then
               if mv -f -- "$stage/upstream-watch-candidates.json" "$prior" && test -s "$prior"; then
                 best_ts="$artifact_ts"
@@ -119,19 +139,20 @@ jobs:
             echo "::error::Previous workflow history exists without a valid checkpoint. To seed from inventory, dispatch with allow_reseed enabled."
             exit 1
           fi
+          if [[ -n "$best_ts" ]]; then echo "prior=$prior" >> "$GITHUB_OUTPUT"; fi
       - name: Scan public upstreams
         id: scan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PRIOR: ${{ steps.restore.outputs.prior }}
+          RUST_TOOLCHAIN: "1.98.1"
         run: |
           set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           state=()
-          prior="$RUNNER_TEMP/upstream-watch-state/upstream-watch-candidates.json"
-          # A v1 checkpoint advanced past unported fork history. Start v2 at the inventory pins.
-          if [[ -f "$prior" ]] && jq -e '.policyVersion == 2' "$prior" >/dev/null; then
-            state=(--state "$prior")
-          fi
-          node scripts/upstream-watch.ts --policy-version 2 --config docs/internals/upstream-watch.json "${state[@]}" \
+          if [[ -n "$PRIOR" ]]; then state=(--state "$PRIOR"); fi
+          cargo "+$RUST_TOOLCHAIN" run --locked -p canicode-upstream-watch --bin canicode-upstream-watch -- \
+            scan --config docs/internals/upstream-watch.json "${state[@]}" \
             --out upstream-watch-candidates.json --cache-dir "$RUNNER_TEMP/upstream-watch-cache"
       - name: Write public scan summary
         if: ${{ !cancelled() && (steps.scan.outcome == 'success' || steps.scan.outcome == 'failure') }}
@@ -145,10 +166,7 @@ jobs:
             "### Canicode upstream watch",
             "",
             "- Complete: \(.scanComplete)",
-            "- Fork units: \([.candidates[] | select(.kind == "commit")] | length)",
-            "- Security and rewrite events: \([.candidates[] | select(.severity == "P0")] | length)",
-            "- Commits behind t3code/main: \(.commitsBehindMain)",
-            "- Latest stable target: \(.wave.targetTag // "none")",
+            "- Candidates: \(.candidates | length) (P0: \([.candidates[] | select(.severity == "P0")] | length), P1: \([.candidates[] | select(.severity == "P1")] | length), P2: \([.candidates[] | select(.severity == "P2")] | length))",
             "- Repository errors: \(.errors | length)"
           ' upstream-watch-candidates.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

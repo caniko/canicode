@@ -22,6 +22,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  ThreadGroupId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
@@ -50,6 +51,7 @@ import {
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import * as workspaceState from "../state/threadWorkspace";
 import * as session from "../state/session";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -1057,137 +1059,328 @@ describe("sidebar thread card layout", () => {
   });
 });
 
-it.each(["inside", "outside"] as const)("retries and reveals with an %s route", async (openThread) => {
-  await using _viewport = await useDesktopViewport();
-  using stack = new DisposableStack();
-  const previousSettings = getClientSettings();
-  stack.defer(() => __setClientSettingsForTests(previousSettings));
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
-  const previousUi = useUiStateStore.getState();
-  stack.defer(() => useUiStateStore.setState(previousUi));
-  previousUi.setSidebarProjectScopeKeys([]);
+it.each(["inside", "outside"] as const)(
+  "retries and reveals with an %s route",
+  async (openThread) => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+    const previousUi = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previousUi));
+    previousUi.setSidebarProjectScopeKeys([]);
 
-  const source = project("Source");
-  const destination = project("Destination");
-  const thread = { ...threadShell(source.id, 0), createdAt: "2026-01-01T00:00:00.000Z" };
-  const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-  const rooted = { ...thread, projectId: destination.id };
-  const settled = {
-    ...threadShell(openThread === "inside" ? destination.id : source.id, 8),
-    settledOverride: "settled" as const,
-  };
-  let threads: readonly EnvironmentThreadShell[] = [thread, settled];
-  vi.mocked(useProjects).mockReturnValue([source, destination]);
-  vi.mocked(useServerConfigs).mockReturnValue(
-    new Map([
-      [source.environmentId, { environment: { capabilities: {} } } as EnvironmentServerConfig],
-    ]),
-  );
-  vi.mocked(useQuietThreadShells).mockImplementation(() => [...threads]);
-  vi.mocked(readThreadShell).mockImplementation(
-    ({ threadId }) => threads.find(({ id }) => id === threadId) ?? null,
-  );
-  const settledRoute = {
-    kind: "server" as const,
-    threadRef: scopeThreadRef(settled.environmentId, settled.id),
-  };
-  vi.mocked(useThreadRouteTarget).mockReturnValue(openThread === "inside" ? settledRoute : null);
-  vi.mocked(useConnectedEnvironmentIds).mockReturnValue([source.environmentId]);
-  using _operate = vi.spyOn(session, "useEnvironmentScope").mockReturnValue(true);
-  using _permission = vi.spyOn(workspaceState, "readCanMoveThreadWorkspace").mockReturnValue(true);
-  const failure = {
-    threadId: thread.id,
-    title: thread.title,
-    reason: "Scheduled tasks did not migrate",
-  };
-  const move = vi
-    .fn<workspaceMove.MoveThreadWorkspaces>()
-    .mockImplementationOnce(async () => {
-      threads = [
-        rooted,
-        settled,
-        ...Array.from({ length: 7 }, (_, index) => ({
-          ...threadShell(destination.id, index + 1),
-          createdAt: "2026-02-01T00:00:00.000Z",
-          updatedAt: "2026-02-01T00:00:00.000Z",
-        })),
-      ];
-      return { movedThreadKeys: [], failures: [failure] };
-    })
-    .mockResolvedValueOnce({ movedThreadKeys: [], failures: [failure] })
-    .mockResolvedValueOnce({ movedThreadKeys: [key], failures: [] });
-  using _move = vi.spyOn(workspaceMove, "useMoveThreadWorkspaces").mockReturnValue(move);
-  await using screen = await render(
-    <ToastProvider>
-      <SidebarProvider>
-        <SidebarTrigger />
-        <SidebarShell>
-          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-        </SidebarShell>
-      </SidebarProvider>
-    </ToastProvider>,
-  );
-  const row = () => screen.container.querySelector(`[data-sidebar-row="${CSS.escape(key)}"]`);
-  const target = screen.getByRole("button", { name: "Destination", exact: true });
-  await expect.element(target).not.toBeInTheDocument();
-  await userEvent.hover(screen.getByText("Thread 0", { exact: true }));
-  await commands.pointerDown();
-  try {
-    await userEvent.hover(screen.getByRole("button", { name: "Source", exact: true }));
-    await expect.element(target).toHaveAttribute("aria-expanded", "false");
-    await userEvent.hover(target);
-    await expect.element(screen.getByText("Drop to move")).toBeVisible();
-  } finally {
-    await commands.pointerUp();
-  }
+    const source = project("Source");
+    const destination = project("Destination");
+    const thread = { ...threadShell(source.id, 0), createdAt: "2026-01-01T00:00:00.000Z" };
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const rooted = { ...thread, projectId: destination.id };
+    const settled = {
+      ...threadShell(openThread === "inside" ? destination.id : source.id, 8),
+      settledOverride: "settled" as const,
+    };
+    let threads: readonly EnvironmentThreadShell[] = [thread, settled];
+    vi.mocked(useProjects).mockReturnValue([source, destination]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [source.environmentId, { environment: { capabilities: {} } } as EnvironmentServerConfig],
+      ]),
+    );
+    vi.mocked(useQuietThreadShells).mockImplementation(() => [...threads]);
+    vi.mocked(readThreadShell).mockImplementation(
+      ({ threadId }) => threads.find(({ id }) => id === threadId) ?? null,
+    );
+    const settledRoute = {
+      kind: "server" as const,
+      threadRef: scopeThreadRef(settled.environmentId, settled.id),
+    };
+    vi.mocked(useThreadRouteTarget).mockReturnValue(openThread === "inside" ? settledRoute : null);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([source.environmentId]);
+    using _operate = vi.spyOn(session, "useEnvironmentScope").mockReturnValue(true);
+    using _permission = vi
+      .spyOn(workspaceState, "readCanMoveThreadWorkspace")
+      .mockReturnValue(true);
+    const failure = {
+      threadId: thread.id,
+      title: thread.title,
+      reason: "Scheduled tasks did not migrate",
+    };
+    const move = vi
+      .fn<workspaceMove.MoveThreadWorkspaces>()
+      .mockImplementationOnce(async () => {
+        threads = [
+          rooted,
+          settled,
+          ...Array.from({ length: 7 }, (_, index) => ({
+            ...threadShell(destination.id, index + 1),
+            createdAt: "2026-02-01T00:00:00.000Z",
+            updatedAt: "2026-02-01T00:00:00.000Z",
+          })),
+        ];
+        return { movedThreadKeys: [], failures: [failure] };
+      })
+      .mockResolvedValueOnce({ movedThreadKeys: [], failures: [failure] })
+      .mockResolvedValueOnce({ movedThreadKeys: [key], failures: [] });
+    using _move = vi.spyOn(workspaceMove, "useMoveThreadWorkspaces").mockReturnValue(move);
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <SidebarTrigger />
+          <SidebarShell>
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </SidebarShell>
+        </SidebarProvider>
+      </ToastProvider>,
+    );
+    const row = () => screen.container.querySelector(`[data-sidebar-row="${CSS.escape(key)}"]`);
+    const target = screen.getByRole("button", { name: "Destination", exact: true });
+    await expect.element(target).not.toBeInTheDocument();
+    await userEvent.hover(screen.getByText("Thread 0", { exact: true }));
+    await commands.pointerDown();
+    try {
+      await userEvent.hover(screen.getByRole("button", { name: "Source", exact: true }));
+      await expect.element(target).toHaveAttribute("aria-expanded", "false");
+      await userEvent.hover(target);
+      await expect.element(screen.getByText("Drop to move")).toBeVisible();
+    } finally {
+      await commands.pointerUp();
+    }
 
-  threads = threads.map((shell) =>
-    shell.id === thread.id ? { ...shell, hasPendingApprovals: true } : shell,
-  );
-  const retry = page.getByRole("button", { name: "Retry", exact: true });
-  await retry.click();
-  await expect
-    .element(page.getByText("Finish or stop the thread's current work before moving it."))
-    .toBeVisible();
-  expect(move).toHaveBeenCalledTimes(1);
-  threads = threads.map((shell) => (shell.id === thread.id ? rooted : shell));
+    threads = threads.map((shell) =>
+      shell.id === thread.id ? { ...shell, hasPendingApprovals: true } : shell,
+    );
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await retry.click();
+    await expect
+      .element(page.getByText("Finish or stop the thread's current work before moving it."))
+      .toBeVisible();
+    expect(move).toHaveBeenCalledTimes(1);
+    threads = threads.map((shell) => (shell.id === thread.id ? rooted : shell));
 
-  await retry.click();
-  await expect.element(retry).toBeEnabled();
-  await retry.click();
-  const reveal = page.getByRole("button", { name: "Show in project", exact: true });
-  await expect.element(reveal).toBeVisible();
-  const destinationTarget = { type: "project", projectId: destination.id };
-  expect(move.mock.calls.slice(1)).toEqual([
-    [source.environmentId, [{ id: thread.id, title: thread.title }], destinationTarget],
-    [source.environmentId, [{ id: thread.id, title: thread.title }], destinationTarget],
-  ]);
-  expect(row()).toBeNull();
-  const search = screen.getByRole("combobox", { name: "Search threads" });
-  await search.fill("does not match");
-  if (openThread === "outside") {
-    vi.mocked(useThreadRouteTarget).mockReturnValue(settledRoute);
-    await search.fill("still does not match");
-  }
-  const toggleSidebar = screen.getByRole("button", { name: "Toggle Sidebar" });
-  await toggleSidebar.click();
-  await expect.element(toggleSidebar).toHaveAttribute("aria-pressed", "false");
-  using scroll = vi.spyOn(Element.prototype, "scrollIntoView");
-  await reveal.click();
-  await expect.element(toggleSidebar).toHaveAttribute("aria-pressed", "true");
-  await expect.element(search).toHaveValue("");
-  const settledTitle = screen.getByText(settled.title, { exact: true });
-  if (openThread === "inside") {
-    await expect.element(settledTitle).toBeVisible();
-  } else {
-    await expect.element(settledTitle).not.toBeInTheDocument();
-  }
-  await vi.waitFor(() => {
-    const element = row();
-    expect(element).not.toBeNull();
-    expect(scroll.mock.contexts).toContain(element);
+    await retry.click();
+    await expect.element(retry).toBeEnabled();
+    await retry.click();
+    const reveal = page.getByRole("button", { name: "Show in project", exact: true });
+    await expect.element(reveal).toBeVisible();
+    const destinationTarget = { type: "project", projectId: destination.id };
+    expect(move.mock.calls.slice(1)).toEqual([
+      [source.environmentId, [{ id: thread.id, title: thread.title }], destinationTarget],
+      [source.environmentId, [{ id: thread.id, title: thread.title }], destinationTarget],
+    ]);
+    expect(row()).toBeNull();
+    const search = screen.getByRole("combobox", { name: "Search threads" });
+    await search.fill("does not match");
+    if (openThread === "outside") {
+      vi.mocked(useThreadRouteTarget).mockReturnValue(settledRoute);
+      await search.fill("still does not match");
+    }
+    const toggleSidebar = screen.getByRole("button", { name: "Toggle Sidebar" });
+    await toggleSidebar.click();
+    await expect.element(toggleSidebar).toHaveAttribute("aria-pressed", "false");
+    using scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    await reveal.click();
+    await expect.element(toggleSidebar).toHaveAttribute("aria-pressed", "true");
+    await expect.element(search).toHaveValue("");
+    const settledTitle = screen.getByText(settled.title, { exact: true });
+    if (openThread === "inside") {
+      await expect.element(settledTitle).toBeVisible();
+    } else {
+      await expect.element(settledTitle).not.toBeInTheDocument();
+    }
+    await vi.waitFor(() => {
+      const element = row();
+      expect(element).not.toBeNull();
+      expect(scroll.mock.contexts).toContain(element);
+    });
+    const scope = useUiStateStore.getState().sidebarProjectScopeKeys;
+    expect(scope).toHaveLength(1);
+    expect(scope[0]).toContain(destination.id);
+  },
+);
+
+describe("sidebar thread groups and drag-on-top", () => {
+  it("groups threads in the same project via drag-on-top and rejects cross-project drop-on-top", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: false });
+    const previousUi = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previousUi));
+    previousUi.setSidebarProjectScopeKeys([]);
+
+    const projA = project("Alpha");
+    const projB = project("Beta");
+    const t1 = {
+      ...threadShell(projA.id, 1),
+      title: "Alpha One",
+      createdAt: "2026-02-01T00:00:00.000Z",
+      updatedAt: "2026-02-01T00:00:00.000Z",
+    };
+    const t2 = {
+      ...threadShell(projA.id, 2),
+      title: "Alpha Two",
+      createdAt: "2026-02-02T00:00:00.000Z",
+      updatedAt: "2026-02-02T00:00:00.000Z",
+    };
+    const t3 = {
+      ...threadShell(projB.id, 3),
+      title: "Beta One",
+      createdAt: "2026-02-03T00:00:00.000Z",
+      updatedAt: "2026-02-03T00:00:00.000Z",
+    };
+    const threads: readonly EnvironmentThreadShell[] = [t3, t2, t1];
+
+    vi.mocked(useProjects).mockReturnValue([projA, projB]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [projA.environmentId, { environment: { capabilities: {} } } as EnvironmentServerConfig],
+      ]),
+    );
+    vi.mocked(useQuietThreadShells).mockImplementation(() => [...threads]);
+    vi.mocked(readThreadShell).mockImplementation(
+      ({ threadId }) => threads.find(({ id }) => id === threadId) ?? null,
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([projA.environmentId]);
+    using _operate = vi.spyOn(session, "useEnvironmentScope").mockReturnValue(true);
+    using _readOperate = vi.spyOn(session, "readEnvironmentScope").mockReturnValue(true);
+
+    const groupCalls: unknown[] = [];
+    vi.mocked(useOrchestrationCommand).mockImplementation((command: unknown) => {
+      if (command === orchestrationEnvironment.groupThreads) {
+        return (async (arg: unknown) => {
+          groupCalls.push(arg);
+          return AsyncResult.success({
+            group: { id: ThreadGroupId.make("g-created"), title: null },
+            threadIds: [t1.id, t2.id],
+          });
+        }) as never;
+      }
+      return (async () => AsyncResult.success(undefined)) as never;
+    });
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <SidebarShell>
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </SidebarShell>
+        </SidebarProvider>
+      </ToastProvider>,
+    );
+
+    // Drag Alpha Two over Beta One (different project): must NOT show Drop to group.
+    await userEvent.hover(screen.getByText("Alpha Two", { exact: true }));
+    await commands.pointerDown();
+    try {
+      await userEvent.hover(screen.getByRole("button", { name: "Beta One, Beta" }));
+      await expect.element(screen.getByText("Drop to group")).not.toBeInTheDocument();
+      // Move onto the center of Alpha One (same project): MUST show Drop to group.
+      await userEvent.hover(screen.getByRole("button", { name: "Alpha One, Alpha" }));
+      await expect.element(screen.getByText("Drop to group")).toBeVisible();
+    } finally {
+      await commands.pointerUp();
+    }
+
+    await vi.waitFor(() => {
+      expect(groupCalls).toHaveLength(1);
+    });
+    expect(groupCalls[0]).toEqual({
+      environmentId: projA.environmentId,
+      input: {
+        threadIds: [t1.id, t2.id],
+      },
+    });
   });
-  const scope = useUiStateStore.getState().sidebarProjectScopeKeys;
-  expect(scope).toHaveLength(1);
-  expect(scope[0]).toContain(destination.id);
+
+  it("renders grouped threads under a collapsible header and supports inline rename", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: false });
+    const previousUi = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previousUi));
+    useUiStateStore.setState({
+      ...previousUi,
+      collapsedThreadGroupKeys: [],
+      sidebarProjectScopeKeys: [],
+    });
+
+    const projA = project("Alpha");
+    const group = { id: ThreadGroupId.make("g-auth"), title: "Auth work" };
+    const t1 = { ...threadShell(projA.id, 1), title: "Login flow", group };
+    const t2 = { ...threadShell(projA.id, 2), title: "Session refresh", group };
+    const threads: readonly EnvironmentThreadShell[] = [t1, t2];
+
+    vi.mocked(useProjects).mockReturnValue([projA]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [projA.environmentId, { environment: { capabilities: {} } } as EnvironmentServerConfig],
+      ]),
+    );
+    vi.mocked(useQuietThreadShells).mockImplementation(() => [...threads]);
+    vi.mocked(readThreadShell).mockImplementation(
+      ({ threadId }) => threads.find(({ id }) => id === threadId) ?? null,
+    );
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([projA.environmentId]);
+    using _operate = vi.spyOn(session, "useEnvironmentScope").mockReturnValue(true);
+    using _readOperate = vi.spyOn(session, "readEnvironmentScope").mockReturnValue(true);
+
+    const renameCalls: unknown[] = [];
+    vi.mocked(useOrchestrationCommand).mockImplementation((command: unknown) => {
+      if (command === orchestrationEnvironment.renameThreadGroup) {
+        return (async (arg: unknown) => {
+          renameCalls.push(arg);
+          return AsyncResult.success({
+            group: { id: group.id, title: "OAuth" },
+            threadIds: [t1.id, t2.id],
+          });
+        }) as never;
+      }
+      return (async () => AsyncResult.success(undefined)) as never;
+    });
+
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <SidebarShell>
+            <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          </SidebarShell>
+        </SidebarProvider>
+      </ToastProvider>,
+    );
+
+    const header = screen.getByRole("button", { name: "Auth work" });
+    await expect.element(header).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Login flow")).toBeVisible();
+    await expect.element(screen.getByText("Session refresh")).toBeVisible();
+
+    // Collapse group hides member rows.
+    await header.click();
+    await expect.element(header).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Login flow")).not.toBeInTheDocument();
+
+    // Expand again.
+    await header.click();
+    await expect.element(header).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByText("Login flow")).toBeVisible();
+
+    // Double-click header to rename inline.
+    await userEvent.dblClick(header);
+    const input = screen.getByRole("textbox", { name: "Thread group name" });
+    await input.fill("OAuth");
+    await userEvent.keyboard("{Enter}");
+
+    await vi.waitFor(() => {
+      expect(renameCalls).toHaveLength(1);
+    });
+    expect(renameCalls[0]).toEqual({
+      environmentId: projA.environmentId,
+      input: { groupId: group.id, title: "OAuth" },
+    });
+  });
 });
