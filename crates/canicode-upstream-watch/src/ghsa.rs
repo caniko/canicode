@@ -158,14 +158,16 @@ pub(super) fn collect(
         .build()?
         .block_on(fetch(base, repo, token))?;
     let boundary = prior.and_then(|c| c.latest_updated_at.as_deref());
+    let history_complete = prior.is_some_and(|c| c.history_complete);
     let seen: HashSet<_> = prior.into_iter().flat_map(|c| &c.seen_ids).collect();
     let mut latest = boundary.map(str::to_owned);
     let mut ids = BTreeSet::new();
     let mut candidates = Vec::new();
     for entry in entries {
-        // Page order isn't a checkpoint. Only the incoming boundary can suppress a row.
+        // Single-page checkpoints prove delivery at the boundary, not below it.
         if boundary.is_some_and(|ts| {
-            entry.updated_at.as_str() < ts || (entry.updated_at == ts && seen.contains(&entry.id))
+            (history_complete && entry.updated_at.as_str() < ts)
+                || (entry.updated_at == ts && seen.contains(&entry.id))
         }) {
             continue;
         }
@@ -193,6 +195,7 @@ pub(super) fn collect(
     let cursor = GhsaCursor {
         latest_updated_at: latest,
         seen_ids: ids.into_iter().collect(),
+        history_complete: true,
     };
     Ok((cursor, candidates))
 }

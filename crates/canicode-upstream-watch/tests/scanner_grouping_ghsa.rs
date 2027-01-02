@@ -157,15 +157,23 @@ fn filters_both_main_histories_and_patch_equivalents_before_claiming_forks() {
             git(&dir, &["cherry-pick", sha]);
         }
     }
+    git(&f.path(K), &["commit", "--amend", "-m", "Fix CVE-2026-1234"]);
+    let alert = git(&f.path(K), &["rev-parse", "HEAD"]);
     let scan = f.scan(None, None);
     assert_eq!(scan.canicode_head, c, "{:?}", scan.errors);
     assert_eq!(scan.commits_behind_main, 2);
-    let [Candidate::Commit { sha, members, also_seen_in, .. }, Candidate::Signature { sha: sig, title, .. }] = scan.candidates.as_slice() else {
+    let [
+        Candidate::Commit { sha, members, also_seen_in, .. },
+        Candidate::Signature { sha: duplicate, repo, .. },
+        Candidate::Signature { sha: sig, title, .. },
+    ] = scan.candidates.as_slice() else {
         panic!("unexpected candidates: {:?} {:?}", scan.candidates, scan.errors);
     };
     assert_eq!(sha, &first);
     assert_eq!(also_seen_in, &[K, S2]);
     assert_eq!(members[0].refs, ["refs/heads/fix/omp-one", MAIN, "refs/tags/nightly"]);
+    assert_eq!(repo, K);
+    assert_eq!(duplicate, &alert);
     assert_eq!(sig, &signature);
     assert_eq!(title, "auth bypass");
     assert!(scan.references.is_empty());
@@ -345,6 +353,26 @@ fn newest_first_250_advisories_are_all_persisted_before_the_watermark_moves() {
 }
 
 #[test]
+fn legacy_single_page_checkpoint_backfills_older_advisories_once() {
+    let f = Fixture::new(&[]);
+    let mut prior = f.pages(None, vec![page(json!([public(101)]), None)]);
+    prior.ghsa_cursors.get_mut(UP).unwrap().history_complete = false;
+    let pages = || vec![
+        page(json!((2..=101).rev().map(public).collect::<Vec<_>>()), Some("?page=2")),
+        page(json!([public(1)]), None),
+    ];
+    let scan = f.pages(Some(&prior), pages());
+    let ids = scan.candidates.iter().map(|candidate| match candidate {
+        Candidate::SecurityAdvisory { advisory_id, .. } => advisory_id.clone(),
+        _ => panic!("unexpected candidate {candidate:?}"),
+    }).collect::<BTreeSet<_>>();
+    assert_eq!(ids, (1..=100).map(id).collect(), "{:?}", scan.errors);
+    assert_eq!(scan.ghsa_cursors[UP].seen_ids, [id(101)]);
+    let replay = f.pages(Some(&scan), pages());
+    assert!(replay.scan_complete && replay.candidates.is_empty());
+}
+
+#[test]
 fn oversize_output_cannot_advance_a_checkpoint_that_the_ledger_would_reject() {
     let mut f = Fixture::new(&[]);
     let prior = f.pages(None, vec![page(json!([public(1)]), None)]);
@@ -399,7 +427,8 @@ fn public_updates_withdrawals_boundary_ties_and_private_states() {
 #[test]
 fn failed_page_two_rolls_back_both_maps_and_retry_collects_every_change() {
     let f = Fixture::new(&[M3]);
-    let prior = f.pages(None, vec![page(json!([public(1)]), None)]);
+    let mut prior = f.pages(None, vec![page(json!([public(1)]), None)]);
+    prior.ghsa_cursors.get_mut(UP).unwrap().history_complete = false;
     let tip = change(&f.path(M3), "fork", &[("fork", "change")]);
     change(&f.path(UP), "upstream", &[("upstream", "change")]);
     let failed = f.pages(Some(&prior), vec![
