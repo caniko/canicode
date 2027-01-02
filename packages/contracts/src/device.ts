@@ -586,11 +586,13 @@ function isResourceComponent(value: string): boolean {
 /** Explicit overrides for mobile-target v1. Fragpipe resolves mobile.toml and platform defaults. */
 export const DeviceSelection = Schema.Struct({
   policy: Schema.Literal("fragpipe"),
-  target: Schema.optional(Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"])),
-  transport: Schema.optional(
+  target: Schema.optionalKey(
+    Schema.Literals(["auto", "physical", "emulator", "worker", "simulator"]),
+  ),
+  transport: Schema.optionalKey(
     Schema.Literals(["auto", "usb", "wifi", "emulator", "worker", "x86sim"]),
   ),
-  serial: Schema.optional(TrimmedNonEmptyString),
+  serial: Schema.optionalKey(SelectionText),
   preferSerials: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isPattern(/^\S(?:[\s\S]*\S)?$/u))).check(
       Schema.makeFilter(
