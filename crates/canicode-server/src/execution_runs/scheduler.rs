@@ -861,6 +861,7 @@ impl ExecutionRunScheduler {
             &compiled,
             &run_id,
             &workspace_root,
+            project.workspace_root,
             input.base_branch_ref.as_str(),
         )
         .await?;
@@ -2585,6 +2586,7 @@ async fn run_bindings(
     compiled: &CompiledExecutionPlan,
     run_id: &ExecutionRunId,
     workspace: &CanonicalAbsPath,
+    registered_workspace: PathBuf,
     base_branch_ref: &str,
 ) -> Result<(RunBindings, GitCommitSha), SchedulerError> {
     let (threads, headers) = prepared_threads(source, compiled)?;
@@ -2666,7 +2668,11 @@ async fn run_bindings(
     let external = |repo: &RepositoryBinding| !Path::new(&repo.workspace_root).starts_with(workspace_path);
     if repositories.iter().any(external) {
         let project_id = compiled.project_id.clone();
-        let root = workspace.clone();
+        // The projection stores the path as registered, not its resolved symlink target.
+        let root = registered_workspace
+            .into_os_string()
+            .into_string()
+            .map_err(|_| failed("Invalid workspace path"))?;
         let registered = runs
             .storage()
             .read(move |conn| -> Result<_, ExecutionRunsRepoError> {
