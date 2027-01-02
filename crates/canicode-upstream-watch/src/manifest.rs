@@ -25,6 +25,8 @@ pub struct RefCursor {
 pub struct GhsaCursor {
     pub latest_updated_at: Option<String>,
     pub seen_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

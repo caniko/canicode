@@ -372,7 +372,37 @@ it("emits new and updated public advisories on unchanged Git refs, without expos
   assert.deepEqual(third.ghsaCursors[forkId], {
     latestUpdatedAt: secondUpdate,
     seenIds: [advisoryId],
+    historyComplete: true,
   });
+});
+
+it("backfills older public advisories once when resuming a single-page checkpoint", async () => {
+  using f = fixture();
+  const olderId = "GHSA-1234-5678-dcba";
+  const options = {
+    cacheDir: f.cacheDir,
+    noNetwork: true,
+    request: async (input: URL | RequestInfo) => {
+      const url = new URL(String(input));
+      if (!url.pathname.includes(forkId)) return Response.json([]);
+      if (url.searchParams.has("page"))
+        return Response.json([publicAdvisory(firstUpdate, olderId)]);
+      url.searchParams.set("page", "2");
+      return Response.json([publicAdvisory(secondUpdate)], {
+        headers: { Link: `<${url.href}>; rel="next"` },
+      });
+    },
+  };
+  const prior = await scanUpstreams(f.config, { cacheDir: f.cacheDir, noNetwork: true });
+  prior.ghsaCursors[forkId] = { latestUpdatedAt: secondUpdate, seenIds: [advisoryId] };
+  const recovered = await scanUpstreams(f.config, { ...options, state: prior });
+  assert.deepEqual(
+    recovered.candidates.map((candidate) => candidate.candidateId),
+    [`v2:${forkId}:security_advisory:${olderId}`],
+  );
+  const replay = await scanUpstreams(f.config, { ...options, state: recovered });
+  assert.deepEqual(replay.errors, []);
+  assert.deepEqual(replay.candidates, []);
 });
 
 it("retains all cursors and rejects incomplete checkpoint files when an advisory page fails", async () => {

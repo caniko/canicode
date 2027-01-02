@@ -1411,14 +1411,22 @@ End-of-Cycle Review: One fresh-context reviewer configured to run openai-codex/g
             fx.root.display(),
             project.display()
         );
-        let (scheduler, start) = repository_case(&fx, &project, &declarations).await;
+        #[cfg(unix)]
+        let registered = {
+            let link = fx._tmp.path().join("docs-link");
+            std::os::unix::fs::symlink(&project, &link).unwrap();
+            link
+        };
+        #[cfg(not(unix))]
+        let registered = project.clone();
+        let (scheduler, start) = repository_case(&fx, &registered, &declarations).await;
         let storage = scheduler.repository().storage();
         let epoch = storage.write_epoch();
         assert!(scheduler.start(start.clone()).await.is_err());
         assert_eq!(storage.write_epoch(), epoch);
 
         let tracked = serde_json::json!([{ "name": "app", "path": fx.root }]).to_string();
-        let workspace = project.to_str().unwrap().to_owned();
+        let workspace = registered.into_os_string().into_string().unwrap();
         let id = start.project_id.clone();
         storage
             .write(move |conn| -> Result<_, crate::storage::StorageError> {

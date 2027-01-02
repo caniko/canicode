@@ -105,6 +105,7 @@ const manifest = Schema.Struct({
     Schema.Struct({
       latestUpdatedAt: Schema.NullOr(instant),
       seenIds: Schema.Array(advisory),
+      historyComplete: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   candidates: Schema.Array(candidate),

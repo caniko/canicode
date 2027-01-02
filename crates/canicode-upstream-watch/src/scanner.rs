@@ -761,15 +761,20 @@ impl Source<'_> {
                     }
                     continue;
                 };
-                if main_patches.contains(&patch_id) || seen.contains(&patch_id) {
+                if main_patches.contains(&patch_id) {
                     continue;
                 }
-                if let Some(&idx) = scan.claims.get(&patch_id) {
-                    if let Candidate::Commit { also_seen_in, .. } = &mut scan.candidates[idx]
-                        && !also_seen_in.iter().any(|r| r == self.repo)
-                    {
-                        also_seen_in.push(self.repo.into());
-                    }
+                let owner = scan.claims.get(&patch_id).copied();
+                if let Some(idx) = owner
+                    && let Candidate::Commit { also_seen_in, .. } = &mut scan.candidates[idx]
+                    && !also_seen_in.iter().any(|r| r == self.repo)
+                {
+                    also_seen_in.push(self.repo.into());
+                }
+                // Patch identity omits the subject. A cherry-pick can carry its own P0 evidence.
+                let duplicate = owner.is_some() || seen.contains(&patch_id);
+                let signature = classifier.signature(self.repo, &commit.sha, &commit.subject);
+                if duplicate && signature.is_none() {
                     continue;
                 }
                 let paths = changed_paths(self.mirror, &commit.sha, false)?;
@@ -789,9 +794,12 @@ impl Source<'_> {
                 if member.relevant_paths.is_empty() {
                     continue;
                 }
-                if let Some(signature) = classifier.signature(self.repo, &commit.sha, &commit.subject) {
+                if let Some(signature) = signature {
                     member.severity = "P0".into();
                     scan.candidates.push(signature);
+                }
+                if duplicate {
+                    continue;
                 }
                 seen.insert(member.patch_id.clone());
                 unique.insert(commit.sha.clone(), member);

@@ -26,6 +26,8 @@
 
 ### Fixed
 
+- The upstream watcher now reports security alerts on cherry-picked patches and recovers older advisories missed by earlier scans.
+- Projects opened through a symlink can run plans that use registered sibling repositories.
 - `desktop connect` now renews credentials without changing custom routes or labels, even when HTTP and WebSocket paths differ or the catalog came from an older desktop build.
 - Pushing a correction to an upstream port now starts a separate review for the new commit, even if the original review is already open. Other ports can still advance.
 - Automatic integration waits for missing artifact listings even when a recent scan is cached.

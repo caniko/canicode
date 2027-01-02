@@ -108,6 +108,7 @@ fn sample_manifest(generated_at: &str, m3_tip: &str, candidate_sha: &str, patch_
         GhsaCursor {
             latest_updated_at: None,
             seen_ids: Vec::new(),
+            history_complete: false,
         },
     );
 
